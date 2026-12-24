@@ -78,7 +78,7 @@ if not ALLOWED_USER_IDS:
     )
 
 FEATURE_JOB_NAME = os.getenv(
-    "JENKINS_FEATURE_JOB_NAME", "groq-jenkins-ai-feature"
+    "JENKINS_FEATURE_JOB_NAME", "ai-failure-analysis-remediation"
 ).strip()
 
 
@@ -222,32 +222,52 @@ def post_incident(incident: dict) -> None:
 
 def handle_decision(ack, body, client, decision: str) -> None:
     ack()
+    user_id = body.get("user", {}).get("id", "")
+    channel_id = body.get("channel", {}).get("id", "")
+    message_ts = body.get("message", {}).get("ts", "")
+
+    if user_id not in ALLOWED_USER_IDS:
+        LOG.warning("Blocked incident decision from Slack user %s", user_id)
+        if user_id and channel_id:
+            client.chat_postEphemeral(
+                channel=channel_id,
+                user=user_id,
+                text="You are not authorized to approve or reject Jenkins remediation.",
+            )
+        return
+
     incident_id = body["actions"][0]["value"]
     endpoint = "approve" if decision == "APPROVED" else "reject"
 
     try:
         response = httpx.post(
             f"{INCIDENT_API}/incidents/{incident_id}/{endpoint}",
-            timeout=10,
+            json={"slack_user_id": user_id},
+            timeout=20,
         )
         if response.status_code == 200:
-            message = f"Incident `{incident_id}`: *{decision}*"
+            result = response.json()
+            status = result.get("status", decision)
+            message = f"Incident {incident_id}: *{status}*"
+            queue_url = result.get("queue_url")
+            if queue_url:
+                message += f"\nRetry queued: <{queue_url}|Open Jenkins queue>"
             client.chat_update(
-                channel=body["channel"]["id"],
-                ts=body["message"]["ts"],
+                channel=channel_id,
+                ts=message_ts,
                 text=message,
                 blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": message}}],
             )
         elif response.status_code == 409:
             client.chat_postMessage(
-                channel=body["channel"]["id"],
-                thread_ts=body["message"]["ts"],
-                text="Decision rejected: this incident is no longer PENDING.",
+                channel=channel_id,
+                thread_ts=message_ts,
+                text="Decision rejected: this incident is expired or no longer PENDING.",
             )
         elif response.status_code == 404:
             client.chat_postMessage(
-                channel=body["channel"]["id"],
-                thread_ts=body["message"]["ts"],
+                channel=channel_id,
+                thread_ts=message_ts,
                 text="Incident not found in the incident service.",
             )
         else:
@@ -255,11 +275,10 @@ def handle_decision(ack, body, client, decision: str) -> None:
     except httpx.HTTPError:
         LOG.exception("Incident decision request failed")
         client.chat_postMessage(
-            channel=body["channel"]["id"],
-            thread_ts=body["message"]["ts"],
-            text="Could not contact the incident service. No decision was confirmed.",
+            channel=channel_id,
+            thread_ts=message_ts,
+            text="The incident service could not confirm the decision. Check the incident audit record.",
         )
-
 
 @app.action("approve_incident")
 def handle_approve(ack, body, client):
