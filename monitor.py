@@ -1,0 +1,228 @@
+"""Poll Jenkins builds, analyze failures with Groq, and create incidents."""
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import sqlite3
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+import httpx
+
+from ai_analyzer import analyze_build_failure
+from retry_policy import choose_remediation
+from settings import BASE_DIR, csv_env, jenkins_credentials, load_project_environment
+
+
+load_project_environment()
+
+LOG = logging.getLogger("jenkins-ai-monitor")
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO"),
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+
+JENKINS_URL, JENKINS_USER, JENKINS_TOKEN = jenkins_credentials()
+MONITOR_JOBS = csv_env(
+    "JENKINS_MONITOR_JOBS",
+    os.getenv("JENKINS_JOB_NAME", "groq-jenkins-integration"),
+)
+RETRY_ALLOWED_JOBS = csv_env("JENKINS_RETRY_ALLOWED_JOBS")
+POLL_INTERVAL = max(15, int(os.getenv("JENKINS_POLL_INTERVAL", "60")))
+HTTP_TIMEOUT = float(os.getenv("JENKINS_HTTP_TIMEOUT", "20"))
+INCIDENT_API = os.getenv("INCIDENT_API", "http://127.0.0.1:8000").rstrip("/")
+STATE_DB = Path(os.getenv("MONITOR_STATE_DB", str(BASE_DIR / "monitor_state.db")))
+
+
+def jenkins_job_path(job_name: str) -> str:
+    parts = [part for part in job_name.split("/") if part]
+    if not parts:
+        raise ValueError("Jenkins job name cannot be empty.")
+    return "/".join(f"job/{quote(part, safe='')}" for part in parts)
+
+
+def jenkins_get(path: str, *, params: dict | None = None) -> httpx.Response:
+    response = httpx.get(
+        f"{JENKINS_URL}/{path.lstrip('/')}",
+        auth=(JENKINS_USER, JENKINS_TOKEN),
+        params=params,
+        timeout=HTTP_TIMEOUT,
+        follow_redirects=False,
+    )
+    response.raise_for_status()
+    return response
+
+
+def initialize_state() -> None:
+    STATE_DB.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(STATE_DB) as connection:
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS processed_builds (
+                job_name TEXT NOT NULL,
+                build_number INTEGER NOT NULL,
+                incident_id TEXT,
+                processed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (job_name, build_number)
+            )
+            """
+        )
+
+
+def build_already_processed(job_name: str, build_number: int) -> bool:
+    with sqlite3.connect(STATE_DB) as connection:
+        row = connection.execute(
+            "SELECT 1 FROM processed_builds WHERE job_name=? AND build_number=?",
+            (job_name, build_number),
+        ).fetchone()
+    return row is not None
+
+
+def mark_build_processed(job_name: str, build_number: int, incident_id: str | None) -> None:
+    with sqlite3.connect(STATE_DB) as connection:
+        connection.execute(
+            """
+            INSERT OR IGNORE INTO processed_builds
+                (job_name, build_number, incident_id)
+            VALUES (?, ?, ?)
+            """,
+            (job_name, build_number, incident_id),
+        )
+
+
+def get_job_parameterization(job_path: str) -> bool:
+    response = jenkins_get(
+        f"{job_path}/api/json",
+        params={"tree": "property[_class,parameterDefinitions[name]]"},
+    )
+    properties = response.json().get("property", [])
+    return any(
+        item.get("_class") == "hudson.model.ParametersDefinitionProperty"
+        or item.get("parameterDefinitions")
+        for item in properties
+    )
+
+
+def get_latest_build(job_path: str) -> dict | None:
+    response = jenkins_get(
+        f"{job_path}/lastBuild/api/json",
+        params={"tree": "number,result,building,url,timestamp"},
+    )
+    return response.json()
+
+
+def create_manual_fallback(exc: Exception) -> dict:
+    """Keep an incident visible even when Groq is temporarily unavailable."""
+    return {
+        "failure_category": "UNKNOWN",
+        "root_cause": (
+            "Automated analysis could not be completed. The build failed, but the "
+            "analysis service did not return a validated diagnosis."
+        ),
+        "evidence": [],
+        "recommended_action": (
+            "Review the Jenkins console output manually. Do not retry until the "
+            "first actionable error and its cause are understood."
+        ),
+        "confidence": 0.0,
+        "retry_safe": False,
+        "analysis_error": type(exc).__name__,
+    }
+
+
+def process_failed_build(job_name: str, build: dict) -> None:
+    build_number = int(build["number"])
+    result = str(build.get("result") or "").upper()
+    build_url = str(build.get("url") or "")
+
+    if result not in {"FAILURE", "UNSTABLE"}:
+        return
+    if build.get("building"):
+        return
+    if build_already_processed(job_name, build_number):
+        return
+
+    job_path = jenkins_job_path(job_name)
+    job_is_parameterized = get_job_parameterization(job_path)
+    log_response = jenkins_get(f"{job_path}/{build_number}/consoleText")
+    console_log = log_response.text or ""
+    log_digest = hashlib.sha256(console_log.encode("utf-8", errors="replace")).hexdigest()
+
+    try:
+        analysis = analyze_build_failure(
+            job_name=job_name,
+            build_number=build_number,
+            build_result=result,
+            console_log=console_log,
+        )
+    except Exception as exc:
+        LOG.exception("Groq analysis failed for %s #%s", job_name, build_number)
+        analysis = create_manual_fallback(exc)
+
+    action, action_reason = choose_remediation(
+        analysis,
+        build_result=result,
+        job_name=job_name,
+        job_is_parameterized=job_is_parameterized,
+        allowed_jobs=RETRY_ALLOWED_JOBS,
+    )
+
+    incident_payload = {
+        "job_name": job_name,
+        "build_number": build_number,
+        "build_result": result,
+        "build_url": build_url,
+        "analysis": analysis,
+        "proposed_action": action,
+        "action_reason": action_reason,
+        "log_sha256": log_digest,
+        "job_is_parameterized": job_is_parameterized,
+    }
+    response = httpx.post(
+        f"{INCIDENT_API}/incidents",
+        json=incident_payload,
+        timeout=HTTP_TIMEOUT,
+    )
+    response.raise_for_status()
+    incident = response.json()
+    mark_build_processed(job_name, build_number, incident.get("incident_id"))
+    LOG.info(
+        "Created incident %s for %s #%s; proposed action=%s",
+        incident.get("incident_id"),
+        job_name,
+        build_number,
+        action,
+    )
+
+
+def poll_once() -> None:
+    for job_name in sorted(MONITOR_JOBS):
+        try:
+            job_path = jenkins_job_path(job_name)
+            build = get_latest_build(job_path)
+            if build:
+                process_failed_build(job_name, build)
+        except httpx.HTTPStatusError as exc:
+            LOG.error(
+                "Jenkins returned HTTP %s while checking %s",
+                exc.response.status_code,
+                job_name,
+            )
+        except Exception:
+            LOG.exception("Failed to process monitored Jenkins job %s", job_name)
+
+
+def main() -> None:
+    if not MONITOR_JOBS:
+        raise RuntimeError("Set JENKINS_MONITOR_JOBS to at least one Jenkins job name.")
+    initialize_state()
+    LOG.info("Jenkins AI monitor started; monitoring %d configured job(s).", len(MONITOR_JOBS))
+    while True:
+        poll_once()
+        time.sleep(POLL_INTERVAL)
+
+
+if __name__ == "__main__":
+    main()
