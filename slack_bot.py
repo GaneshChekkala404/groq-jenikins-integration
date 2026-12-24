@@ -358,7 +358,7 @@ def build_feature_command(ack, body, respond, logger):
     if not slack_user_allowed(body.get("user_id", ""), respond):
         return
     try:
-        response = jenkins_request("POST", f"{FEATURE_JOB_PATH}/build")
+        response = jenkins_request("POST", f"{FEATURE_JOB_PATH}/buildWithParameters")
         queue_location = response.headers.get("Location", "")
         if queue_location:
             queue = urlparse(queue_location)
