@@ -138,8 +138,8 @@ def get_build_history(job_path: str, job_name: str, *, page_size: int = 100) -> 
             break
         builds.extend(page)
 
-        # A processed build in this newest-first page means older pages are
-        # already covered by prior polls. Still process every item in this page.
+        # Stop only when the entire page is already recorded. A partially
+        # processed page may still contain an older build that just completed.
         page_is_fully_processed = all(
             item.get("number") is not None
             and build_already_processed(job_name, int(item["number"]))
