@@ -87,6 +87,15 @@ def build_already_processed(job_name: str, build_number: int) -> bool:
     return row is not None
 
 
+def has_processed_builds(job_name: str) -> bool:
+    with sqlite3.connect(STATE_DB) as connection:
+        row = connection.execute(
+            "SELECT 1 FROM processed_builds WHERE job_name=? LIMIT 1",
+            (job_name,),
+        ).fetchone()
+    return row is not None
+
+
 def mark_build_processed(job_name: str, build_number: int, incident_id: str | None) -> None:
     with sqlite3.connect(STATE_DB) as connection:
         connection.execute(
@@ -117,6 +126,7 @@ def get_build_history(job_path: str, job_name: str, *, page_size: int = 100) -> 
     builds: list[dict] = []
     start = 0
     found_processed_overlap = False
+    first_scan = not has_processed_builds(job_name)
 
     while True:
         response = jenkins_get(
@@ -136,7 +146,7 @@ def get_build_history(job_path: str, job_name: str, *, page_size: int = 100) -> 
             for item in page
         ):
             found_processed_overlap = True
-        if found_processed_overlap or len(page) < page_size:
+        if first_scan or found_processed_overlap or len(page) < page_size:
             break
         start += page_size
 
