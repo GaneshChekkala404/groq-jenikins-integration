@@ -25,10 +25,17 @@ logging.basicConfig(
 )
 
 JENKINS_URL, JENKINS_USER, JENKINS_TOKEN = jenkins_credentials()
-MONITOR_JOBS = csv_env(
-    "JENKINS_MONITOR_JOBS",
-    os.getenv("JENKINS_JOB_NAME", "groq-jenkins-integration"),
-)
+def normalize_legacy_job_name(value: str) -> str:
+    return "groq-jenkins-integration" if value == "groq-jenikins-integration" else value
+
+
+MONITOR_JOBS = {
+    normalize_legacy_job_name(name)
+    for name in csv_env(
+        "JENKINS_MONITOR_JOBS",
+        os.getenv("JENKINS_JOB_NAME", "groq-jenkins-integration"),
+    )
+}
 RETRY_ALLOWED_JOBS = csv_env("JENKINS_RETRY_ALLOWED_JOBS")
 POLL_INTERVAL = max(15, int(os.getenv("JENKINS_POLL_INTERVAL", "60")))
 HTTP_TIMEOUT = float(os.getenv("JENKINS_HTTP_TIMEOUT", "20"))
