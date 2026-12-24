@@ -54,7 +54,10 @@ pipeline {
                     done
 
                     echo "Source files collected:"
-                    find "$EXPORT_DIR" -maxdepth 1 -type f -printf '%f (%s bytes)\\n' | sort
+                    for FILE in "$EXPORT_DIR"/*.py; do
+                        [ -f "$FILE" ] || continue
+                        wc -c "$FILE"
+                    done
                 '''
                 archiveArtifacts artifacts: 'recovered-source/*.py', allowEmptyArchive: true, fingerprint: true
             }
