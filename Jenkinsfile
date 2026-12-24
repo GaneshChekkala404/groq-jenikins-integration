@@ -33,6 +33,33 @@ pipeline {
             }
         }
 
+        stage('Export existing AI source for review') {
+            steps {
+                sh '''
+                    set -eu
+                    SOURCE_DIR="/mnt/homedroid/jenkins-ai"
+                    EXPORT_DIR="$WORKSPACE/recovered-source"
+                    mkdir -p "$EXPORT_DIR"
+
+                    # Export only the two requested Python source files.
+                    # Never copy secrets, environment files, databases, logs, or tokens.
+                    for FILE in monitor.py incident_service.py; do
+                        if [ -f "$SOURCE_DIR/$FILE" ]; then
+                            cp "$SOURCE_DIR/$FILE" "$EXPORT_DIR/$FILE"
+                            chmod 600 "$EXPORT_DIR/$FILE"
+                            echo "Collected $FILE"
+                        else
+                            echo "Not found: $FILE"
+                        fi
+                    done
+
+                    echo "Source files collected:"
+                    find "$EXPORT_DIR" -maxdepth 1 -type f -printf '%f (%s bytes)\\n' | sort
+                '''
+                archiveArtifacts artifacts: 'recovered-source/*.py', allowEmptyArchive: true, fingerprint: true
+            }
+        }
+
         stage('Repository validation') {
             steps {
                 sh '''
@@ -78,7 +105,7 @@ pipeline {
             steps {
                 sh '''
                     set -eu
-                    python3 -m py_compile ai_analyzer.py incident_service.py monitor.py retry_policy.py settings.py slack_bot.py slack_jenkins_commands.py
+                    find . -type f -name '*.py' ! -path './.git/*' ! -path './.ci-venv/*' ! -path './.venv/*' ! -path './venv/*' ! -path '*/__pycache__/*' -print0 | xargs -0 -r python3 -m py_compile
                     if [ -d tests ]; then
                         for TEST_FILE in tests/test_*.py; do
                             [ -f "$TEST_FILE" ] && python3 -m py_compile "$TEST_FILE"
@@ -122,7 +149,7 @@ pipeline {
                         if [ -r "/proc/$BOT_PID/status" ]; then
                             grep -E '^(Name|State|Pid|PPid):' "/proc/$BOT_PID/status" || true
                             echo "Command line:"
-                            tr '\\000' ' ' < "/proc/$BOT_PID/cmdline" || true
+                            echo "Process command line intentionally not displayed."
                             echo
                         else
                             echo "Recorded process is not present in /proc."
@@ -306,32 +333,7 @@ PY
             }
         }
 
-        stage('Export existing AI source for review') {
-            steps {
-                sh '''
-                    set -eu
-                    SOURCE_DIR="/mnt/homedroid/jenkins-ai"
-                    EXPORT_DIR="$WORKSPACE/recovered-source"
-                    mkdir -p "$EXPORT_DIR"
 
-                    # Export only the two requested Python source files.
-                    # Never copy secrets, environment files, databases, logs, or tokens.
-                    for FILE in monitor.py incident_service.py; do
-                        if [ -f "$SOURCE_DIR/$FILE" ]; then
-                            cp "$SOURCE_DIR/$FILE" "$EXPORT_DIR/$FILE"
-                            chmod 600 "$EXPORT_DIR/$FILE"
-                            echo "Collected $FILE"
-                        else
-                            echo "Not found: $FILE"
-                        fi
-                    done
-
-                    echo "Source files collected:"
-                    find "$EXPORT_DIR" -maxdepth 1 -type f -printf '%f (%s bytes)\\n' | sort
-                '''
-                archiveArtifacts artifacts: 'recovered-source/*.py', allowEmptyArchive: true, fingerprint: true
-            }
-        }
 
         stage('Deploy Slack bot') {
             when {
@@ -401,7 +403,7 @@ for entry in os.listdir("/proc"):
         continue
     try:
         raw = open(f"/proc/{pid}/cmdline", "rb").read()
-        args = [part.decode(errors="replace") for part in raw.split(b"\\0") if part]
+        args = [part.decode(errors="replace") for part in raw.split(bytes([0])) if part]
         cwd = os.readlink(f"/proc/{pid}/cwd")
         if any(
             (os.path.realpath(arg) if os.path.isabs(arg) else os.path.realpath(os.path.join(cwd, arg))) == target
