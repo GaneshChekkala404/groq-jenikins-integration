@@ -23,7 +23,7 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 BASE_DIR = Path(__file__).resolve().parent
 INCIDENT_API = os.getenv("INCIDENT_API", "http://127.0.0.1:8000")
 SLACK_CHANNEL_ID = os.getenv("SLACK_CHANNEL_ID", "C0CV0F3NNMV")
-JENKINS_JOB_NAME = os.getenv("JENKINS_JOB_NAME", "groq-jenikins-integration")
+JENKINS_JOB_NAME = os.getenv("JENKINS_JOB_NAME", "groq-jenkins-integration")
 CONSOLE_LOG_LIMIT = int(os.getenv("JENKINS_CONSOLE_LOG_LIMIT", "3000"))
 HTTP_TIMEOUT = float(os.getenv("JENKINS_HTTP_TIMEOUT", "15"))
 
