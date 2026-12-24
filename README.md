@@ -30,6 +30,36 @@ Build triggering from Slack does not require the Groq AI integration. A Slack bo
 
 For the current LAN-only Jenkins endpoint, a Slack bot running on the same HomeDroid host or LAN can call Jenkins directly. If the bot runs outside that network, use a private overlay network such as Tailscale or a secured gateway rather than exposing the Jenkins UI publicly.
 
+## Separate AI feature-branch Jenkins job
+
+The feature branch `feature/ai-failure-analysis-remediation` is built by a separate Jenkins Pipeline job so the existing `groq-jenkins-integration` job remains on `develop`.
+
+Create a second Jenkins Pipeline job with these settings:
+
+| Setting | Value |
+| --- | --- |
+| Job name | `groq-jenkins-ai-feature` |
+| Definition | Pipeline script from SCM |
+| SCM | Git |
+| Repository | `https://github.com/GaneshChekkala404/groq-jenikins-integration.git` |
+| Credentials | None while the repository is public |
+| Branch specifier | `*/feature/ai-failure-analysis-remediation` |
+| Script path | `Jenkinsfile` |
+
+The new job uses the same repository pipeline but checks out only the AI feature branch. Keep `DEPLOY_SLACK_BOT` unchecked for feature validation. The feature pipeline validates code and tests; it must not replace the live Slack bot during ordinary feature builds.
+
+### Slack commands for the feature job
+
+The combined `slack_bot.py` supports these additional fixed-target commands:
+
+| Command | Behaviour |
+| --- | --- |
+| `/build-feature` | Queues `groq-jenkins-ai-feature`. |
+| `/build-feature-status` | Reads the latest feature-job build status. |
+| `/build-feature-log` | Returns a bounded tail of the feature-job console log. |
+
+The feature job name can be overridden with `JENKINS_FEATURE_JOB_NAME` in the bot's protected environment, but Slack users cannot supply arbitrary job names. Register all three commands in the same Slack app under **Features → Slash Commands**. The running combined bot must be updated from this feature branch before these commands will be recognized.
+
 ## Secrets
 
 Never commit `.env` files, Jenkins API tokens, Slack tokens, Groq API keys, private keys, or generated credential files. Use Jenkins Credentials and protected environment files on the host.
