@@ -306,6 +306,33 @@ PY
             }
         }
 
+        stage('Export existing AI source for review') {
+            steps {
+                sh '''
+                    set -eu
+                    SOURCE_DIR="/mnt/homedroid/jenkins-ai"
+                    EXPORT_DIR="$WORKSPACE/recovered-source"
+                    mkdir -p "$EXPORT_DIR"
+
+                    # Export only the two requested Python source files.
+                    # Never copy secrets, environment files, databases, logs, or tokens.
+                    for FILE in monitor.py incident_service.py; do
+                        if [ -f "$SOURCE_DIR/$FILE" ]; then
+                            cp "$SOURCE_DIR/$FILE" "$EXPORT_DIR/$FILE"
+                            chmod 600 "$EXPORT_DIR/$FILE"
+                            echo "Collected $FILE"
+                        else
+                            echo "Not found: $FILE"
+                        fi
+                    done
+
+                    echo "Source files collected:"
+                    find "$EXPORT_DIR" -maxdepth 1 -type f -printf '%f (%s bytes)\\n' | sort
+                '''
+                archiveArtifacts artifacts: 'recovered-source/*.py', allowEmptyArchive: true, fingerprint: true
+            }
+        }
+
         stage('Deploy Slack bot') {
             when {
                 expression { return params.DEPLOY_SLACK_BOT }
