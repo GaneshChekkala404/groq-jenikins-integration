@@ -370,7 +370,7 @@ def build_feature_command(ack, body, respond, logger):
         respond(
             response_type="ephemeral",
             text=f"Feature build queued for *{FEATURE_JOB_NAME}* "
-                 f"(branch: feature/ai-failure-analysis-remediation).\\n{queue_reference}",
+                 f"(branch: feature/ai-failure-analysis-remediation).\n{queue_reference}",
         )
     except JenkinsAPIError as exc:
         logger.exception("Slack /build-feature failed")
@@ -389,7 +389,7 @@ def build_feature_status_command(ack, body, respond, logger):
         build_url = build.get("url", "")
         message = f"Latest *{FEATURE_JOB_NAME}* build: *#{number}* | *{result}*"
         if build_url:
-            message += f"\\n<{build_url}|Open feature build in Jenkins>"
+            message += f"\n<{build_url}|Open feature build in Jenkins>"
         respond(response_type="ephemeral", text=message)
     except JenkinsAPIError as exc:
         logger.exception("Slack /build-feature-status failed")
@@ -411,7 +411,7 @@ def build_feature_log_command(ack, body, respond, logger):
         output = output[-CONSOLE_LOG_LIMIT:].replace("```", "` ` `")
         message = (
             f"Console output for *{FEATURE_JOB_NAME}* build *#{number}* "
-            f"(last {len(output)} characters):\\n```{output}```"
+            f"(last {len(output)} characters):\n```{output}```"
         )
         respond(response_type="ephemeral", text=message)
     except JenkinsAPIError as exc:
