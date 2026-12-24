@@ -7,6 +7,11 @@ pipeline {
             defaultValue: false,
             description: 'Deploy and restart the combined Slack bot on the HomeDroid Jenkins host.'
         )
+        booleanParam(
+            name: 'DIAGNOSE_SLACK_BOT',
+            defaultValue: false,
+            description: 'Inspect Slack bot process state and recent application logs without printing secrets.'
+        )
     }
 
     options {
@@ -74,6 +79,46 @@ pipeline {
                         python3 -m unittest discover -s tests -p 'test_*.py' -v
                     else
                         echo "No tests/ directory found yet; unit tests skipped."
+                    fi
+                '''
+            }
+        }
+
+        stage('Diagnose Slack bot') {
+            when {
+                expression { return params.DIAGNOSE_SLACK_BOT }
+            }
+            steps {
+                sh '''
+                    set -eu
+                    TARGET_DIR="/mnt/homedroid/jenkins-ai"
+                    PID_FILE="$TARGET_DIR/slack_bot.pid"
+                    LOG_FILE="$TARGET_DIR/slack_bot.log"
+
+                    [ -d "$TARGET_DIR" ] || { echo "ERROR: HomeDroid project directory is unavailable."; exit 1; }
+
+                    echo "=== Slack bot process status ==="
+                    if [ -f "$PID_FILE" ]; then
+                        BOT_PID="$(cat "$PID_FILE")"
+                        echo "Recorded PID: $BOT_PID"
+                        if [ -r "/proc/$BOT_PID/status" ]; then
+                            grep -E '^(Name|State|Pid|PPid):' "/proc/$BOT_PID/status" || true
+                            echo "Command line:"
+                            tr '\\000' ' ' < "/proc/$BOT_PID/cmdline" || true
+                            echo
+                        else
+                            echo "Recorded process is not present in /proc."
+                        fi
+                    else
+                        echo "PID file does not exist."
+                    fi
+
+                    echo
+                    echo "=== Recent Slack bot application log (last 100 lines) ==="
+                    if [ -f "$LOG_FILE" ]; then
+                        tail -100 "$LOG_FILE"
+                    else
+                        echo "Slack bot log file does not exist."
                     fi
                 '''
             }
