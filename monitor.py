@@ -140,10 +140,14 @@ def get_build_history(job_path: str, job_name: str, *, page_size: int = 100) -> 
 
         # Stop only when the entire page is already recorded. A partially
         # processed page may still contain an older build that just completed.
-        page_is_fully_processed = all(
-            item.get("number") is not None
-            and build_already_processed(job_name, int(item["number"]))
-            for item in page
+        page_is_fully_processed = (
+            False
+            if first_scan
+            else all(
+                item.get("number") is not None
+                and build_already_processed(job_name, int(item["number"]))
+                for item in page
+            )
         )
         if page_is_fully_processed:
             found_processed_overlap = True
