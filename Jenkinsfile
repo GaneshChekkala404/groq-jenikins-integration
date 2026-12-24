@@ -422,7 +422,7 @@ PY
                     fi
 
                     echo "Starting Jenkins AI monitor..."
-                    JENKINS_NODE_COOKIE=dontKillMe PYTHONUNBUFFERED=1 nohup "$VENV_PYTHON" -u "$TARGET_DIR/monitor.py" >> "$MONITOR_LOG" 2>&1 </dev/null &
+                    INCIDENT_API=http://127.0.0.1:8090 JENKINS_NODE_COOKIE=dontKillMe PYTHONUNBUFFERED=1 nohup "$VENV_PYTHON" -u "$TARGET_DIR/monitor.py" >> "$MONITOR_LOG" 2>&1 </dev/null &
                     MONITOR_PROCESS_PID=$!
                     echo "$MONITOR_PROCESS_PID" > "$MONITOR_PID"
                     chmod 600 "$MONITOR_PID" "$MONITOR_LOG"
@@ -551,7 +551,7 @@ PY
                     cd "$TARGET_DIR"
                     # Preserve this long-running child across Jenkins Pipeline cleanup.
                     # JENKINS_NODE_COOKIE is the Pipeline-specific process-tree-killer exemption.
-                    JENKINS_NODE_COOKIE=dontKillMe PYTHONUNBUFFERED=1 nohup "$VENV_PYTHON" -u "$TARGET_SCRIPT" >> "$LOG_FILE" 2>&1 </dev/null &
+                    INCIDENT_API=http://127.0.0.1:8090 JENKINS_NODE_COOKIE=dontKillMe PYTHONUNBUFFERED=1 nohup "$VENV_PYTHON" -u "$TARGET_SCRIPT" >> "$LOG_FILE" 2>&1 </dev/null &
                     BOT_PID=$!
                     echo "$BOT_PID" > "$PID_FILE"
                     chmod 600 "$PID_FILE" "$LOG_FILE"
