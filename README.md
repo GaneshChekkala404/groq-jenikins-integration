@@ -67,3 +67,41 @@ Use a dedicated Jenkins service account with only the permissions needed to read
 The command handler uses a fixed configured job, requires an allowlisted Slack user, and never executes shell commands or accepts Jenkins URLs from Slack input. Jenkins API-token authentication is used; if your Jenkins security configuration still returns HTTP 403, verify job permissions and crumb configuration rather than disabling CSRF protection.
 
 **Deployment note:** this command handler is a separate Socket Mode process. If you already run another Socket Mode process using the same Slack app, consolidate the command handlers into that existing process or use a dedicated Slack app for these commands. Do not blindly start a second listener and assume Slack will route every interaction to the intended process.
+
+## Combined Slack bot
+
+`slack_bot.py` combines the existing AI incident notification/approval handlers with the three Jenkins slash commands. Run this one Socket Mode process; do not run a second Socket Mode listener for the same Slack app.
+
+### Jenkins environment
+
+The combined bot loads these files from its `secrets/` directory, without overwriting variables already exported by the process:
+
+- `secrets/slack.env`: `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_SIGNING_SECRET`, and `SLACK_ALLOWED_USER_IDS`.
+- `secrets/jenkins.env`: `JENKINS_URL`, `JENKINS_USER`, `JENKINS_API_TOKEN`.
+
+Optional variables: `JENKINS_JOB_NAME` (defaults to `groq-jenikins-integration`), `SLACK_CHANNEL_ID`, `INCIDENT_API`, `JENKINS_CONSOLE_LOG_LIMIT`, and `JENKINS_HTTP_TIMEOUT`.
+
+Set `SLACK_ALLOWED_USER_IDS` to the comma-separated Slack member IDs permitted to trigger builds or read build logs. This is required; the bot refuses to start without it. Use a dedicated Jenkins service account with only job read/build permissions. Keep both environment files outside Git and restrict their permissions (directory 700, files 600).
+
+### Register slash commands in Slack
+
+In the Slack app configuration, enable Socket Mode, ensure the bot has the `commands` scope, then create these three slash commands:
+
+- `/build`
+- `/build-status`
+- `/build-log`
+
+The existing Socket Mode connection delivers command payloads, so a public request URL is not needed. Reinstall the Slack app after changing scopes. The bot must be invited to the channel used for incident notifications.
+
+### Run on HomeDroid
+
+From the project directory, activate the existing virtual environment and run:
+
+```sh
+. venv/bin/activate
+python3 slack_bot.py
+```
+
+Run this as the single existing Slack bot process under your process supervisor. Stop the previous `slack_bot.py` process before replacing its file and restarting it. Do not print or paste the contents of either secrets file when troubleshooting.
+
+The `/build` command queues the configured job; `/build-status` reads the latest build; `/build-log` returns a bounded tail of the latest console output. These commands do not invoke Groq.
