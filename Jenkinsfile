@@ -13,6 +13,11 @@ pipeline {
             description: 'Inspect Slack bot process state and recent application logs without printing secrets.'
         )
         booleanParam(
+            name: 'PREFLIGHT_AI_SERVICES',
+            defaultValue: false,
+            description: 'Run read-only checks of HomeDroid AI runtime, secrets presence, Jenkins jobs, Slack bot compatibility, and API port.'
+        )
+        booleanParam(
             name: 'DEPLOY_AI_SERVICES',
             defaultValue: false,
             description: 'Deploy the Groq failure monitor and local incident API without restarting the Slack bot.'
@@ -70,6 +75,143 @@ pipeline {
                     else
                         echo "No tests/ directory found; unit tests skipped."
                     fi
+                '''
+            }
+        }
+
+        stage('AI services preflight') {
+            when {
+                expression { return params.PREFLIGHT_AI_SERVICES }
+            }
+            steps {
+                sh '''
+                    set -eu
+                    TARGET_DIR="/mnt/homedroid/jenkins-ai"
+                    VENV_PYTHON="$TARGET_DIR/venv/bin/python"
+
+                    [ -d "$TARGET_DIR" ] || { echo "ERROR: HomeDroid project directory is unavailable."; exit 1; }
+                    [ -x "$VENV_PYTHON" ] || { echo "ERROR: Existing HomeDroid virtualenv is unavailable."; exit 1; }
+                    [ -f "$TARGET_DIR/secrets/jenkins.env" ] || { echo "ERROR: secrets/jenkins.env is missing."; exit 1; }
+                    [ -f "$TARGET_DIR/secrets/groq.env" ] || { echo "ERROR: secrets/groq.env is missing."; exit 1; }
+                    [ -f "$TARGET_DIR/secrets/slack.env" ] || { echo "ERROR: secrets/slack.env is missing."; exit 1; }
+
+                    cd "$TARGET_DIR"
+                    "$VENV_PYTHON" - <<'PY'
+import os
+import socket
+import stat
+from pathlib import Path
+from urllib.parse import quote
+
+import httpx
+
+from settings import csv_env, jenkins_credentials, load_project_environment
+
+load_project_environment()
+
+target = Path("/mnt/homedroid/jenkins-ai")
+secrets = target / "secrets"
+required = {
+    "JENKINS_URL": os.getenv("JENKINS_URL", "").strip(),
+    "JENKINS_USER": os.getenv("JENKINS_USER", "").strip(),
+    "JENKINS_API_TOKEN/JENKINS_TOKEN": (
+        os.getenv("JENKINS_API_TOKEN") or os.getenv("JENKINS_TOKEN") or ""
+    ).strip(),
+    "GROQ_API_KEY": os.getenv("GROQ_API_KEY", "").strip(),
+    "SLACK_BOT_TOKEN": os.getenv("SLACK_BOT_TOKEN", "").strip(),
+    "SLACK_CHANNEL_ID": os.getenv("SLACK_CHANNEL_ID", "").strip(),
+    "SLACK_APP_TOKEN": os.getenv("SLACK_APP_TOKEN", "").strip(),
+    "SLACK_ALLOWED_USER_IDS": os.getenv("SLACK_ALLOWED_USER_IDS", "").strip(),
+}
+failed = False
+print("=== Required configuration presence (values are never displayed) ===")
+for name, value in required.items():
+    ok = bool(value)
+    print(f"{'OK' if ok else 'MISSING'}: {name}")
+    failed = failed or not ok
+
+print("\n=== Secrets file permissions ===")
+for path in (secrets, secrets / "jenkins.env", secrets / "groq.env", secrets / "slack.env"):
+    mode = stat.S_IMODE(path.stat().st_mode)
+    expected = 0o700 if path.is_dir() else 0o600
+    ok = (mode & 0o077) == 0
+    print(f"{'OK' if ok else 'WARNING'}: {path.name} mode={mode:04o} (recommended {expected:04o})")
+    if not ok:
+        failed = True
+
+print("\n=== Python runtime dependencies ===")
+try:
+    import fastapi, uvicorn, slack_bolt, slack_sdk
+    print("OK: fastapi, uvicorn, slack_bolt, slack_sdk, httpx")
+except ImportError as exc:
+    print(f"FAIL: missing Python dependency ({type(exc).__name__})")
+    failed = True
+
+print("\n=== Jenkins connectivity and monitored jobs ===")
+try:
+    base_url, user, token = jenkins_credentials()
+    jobs = sorted(csv_env(
+        "JENKINS_MONITOR_JOBS",
+        os.getenv("JENKINS_JOB_NAME", "groq-jenkins-integration"),
+    ))
+    if not jobs:
+        raise RuntimeError("JENKINS_MONITOR_JOBS resolves to an empty list.")
+    with httpx.Client(auth=(user, token), timeout=10) as client:
+        for job in jobs:
+            path = "/job/" + "/job/".join(quote(part, safe="") for part in job.split("/") if part)
+            response = client.get(f"{base_url}{path}/api/json", params={"tree": "name"})
+            if response.status_code == 200:
+                print(f"OK: Jenkins job exists: {job}")
+            else:
+                print(f"FAIL: Jenkins job check failed for {job} (HTTP {response.status_code})")
+                failed = True
+except Exception as exc:
+    print(f"FAIL: Jenkins check ({type(exc).__name__})")
+    failed = True
+
+retry_jobs = sorted(csv_env("JENKINS_RETRY_ALLOWED_JOBS"))
+print("\n=== Retry safety configuration ===")
+if retry_jobs:
+    print("WARNING: Retry allowlist is not empty: " + ", ".join(retry_jobs))
+    print("Review these jobs before deployment; this preflight does not trigger retries.")
+else:
+    print("OK: Retry allowlist is empty; retry automation remains disabled.")
+
+print("\n=== Existing Slack bot approval compatibility ===")
+bot_path = target / "slack_bot.py"
+if bot_path.is_file():
+    bot_source = bot_path.read_text(encoding="utf-8", errors="replace")
+    has_approve = '@app.action("approve_incident")' in bot_source
+    has_reject = '@app.action("reject_incident")' in bot_source
+    print(f"{'OK' if has_approve else 'MISSING'}: approve_incident handler")
+    print(f"{'OK' if has_reject else 'MISSING'}: reject_incident handler")
+    if not (has_approve and has_reject):
+        print("WARNING: Slack approval buttons will not work until the compatible bot is deployed.")
+else:
+    print("WARNING: deployed slack_bot.py was not found; approval compatibility is unverified.")
+
+print("\n=== Incident API port ===")
+with socket.socket() as sock:
+    occupied = sock.connect_ex(("127.0.0.1", 8000)) == 0
+if not occupied:
+    print("OK: 127.0.0.1:8000 is available.")
+else:
+    try:
+        response = httpx.get("http://127.0.0.1:8000/health", timeout=3)
+        payload = response.json()
+        if response.status_code == 200 and payload.get("service") == "jenkins-ai-incident-service":
+            print("OK: expected Jenkins AI incident API is already listening on port 8000.")
+        else:
+            print("FAIL: port 8000 is occupied by an unexpected service.")
+            failed = True
+    except Exception as exc:
+        print(f"FAIL: port 8000 is occupied but health check failed ({type(exc).__name__}).")
+        failed = True
+
+if failed:
+    raise SystemExit("Preflight failed. No files or processes were changed.")
+print("\nPREFLIGHT PASSED. This stage made no changes and started no services.")
+PY
                 '''
             }
         }
