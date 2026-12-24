@@ -79,6 +79,19 @@ class ProcessBuildSafetyTests(unittest.TestCase):
         self.assertFalse(handled)
         self.assertFalse(monitor.build_already_processed("example", 7))
 
+    @patch.object(monitor, "MONITOR_JOBS", {"example"})
+    @patch.object(monitor, "get_build_history", return_value=[
+        {"number": 7, "result": None, "building": True},
+        {"number": 8, "result": "SUCCESS", "building": False},
+    ])
+    @patch.object(monitor, "process_build", side_effect=[False, True])
+    def test_poll_stops_at_first_incomplete_build(
+        self, mock_process, _mock_history
+    ):
+        monitor.poll_once()
+        self.assertEqual(mock_process.call_count, 1)
+        self.assertEqual(mock_process.call_args.args[1]["number"], 7)
+
     def test_successful_build_is_recorded_without_incident(self):
         with patch.object(monitor, "httpx") as mock_http:
             handled = monitor.process_build(
