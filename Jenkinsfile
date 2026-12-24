@@ -230,7 +230,9 @@ PY
 
                     echo "Starting updated Slack bot..."
                     cd "$TARGET_DIR"
-                    nohup "$VENV_PYTHON" "$TARGET_SCRIPT" >> "$LOG_FILE" 2>&1 </dev/null &
+                    # Preserve this long-running child across Jenkins Pipeline cleanup.
+                    # JENKINS_NODE_COOKIE is the Pipeline-specific process-tree-killer exemption.
+                    JENKINS_NODE_COOKIE=dontKillMe PYTHONUNBUFFERED=1 nohup "$VENV_PYTHON" -u "$TARGET_SCRIPT" >> "$LOG_FILE" 2>&1 </dev/null &
                     BOT_PID=$!
                     echo "$BOT_PID" > "$PID_FILE"
                     chmod 600 "$PID_FILE" "$LOG_FILE"
