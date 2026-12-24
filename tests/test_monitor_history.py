@@ -1,5 +1,7 @@
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 # monitor.py validates Jenkins credentials during import.
@@ -12,7 +14,7 @@ import monitor
 
 class BuildHistoryTests(unittest.TestCase):
     @patch.object(monitor, "has_processed_builds", return_value=False)
-    @patch.object(monitor, "build_already_processed")
+    @patch.object(monitor, "build_already_processed", return_value=False)
     @patch.object(monitor, "jenkins_get")
     def test_first_scan_reads_only_latest_page_and_returns_oldest_first(
         self, mock_get, _mock_processed, _mock_has_state
@@ -57,6 +59,82 @@ class BuildHistoryTests(unittest.TestCase):
 
         self.assertEqual([item["number"] for item in builds], [1, 2, 3, 4])
         self.assertEqual(mock_get.call_count, 2)
+
+
+class ProcessBuildSafetyTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.original_db = monitor.STATE_DB
+        monitor.STATE_DB = Path(self.temp_dir.name) / "monitor-test.db"
+        monitor.initialize_state()
+
+    def tearDown(self):
+        monitor.STATE_DB = self.original_db
+        self.temp_dir.cleanup()
+
+    def test_running_build_is_not_marked_processed(self):
+        handled = monitor.process_build(
+            "example", {"number": 7, "result": None, "building": True}
+        )
+        self.assertFalse(handled)
+        self.assertFalse(monitor.build_already_processed("example", 7))
+
+    def test_successful_build_is_recorded_without_incident(self):
+        with patch.object(monitor, "httpx") as mock_http:
+            handled = monitor.process_build(
+                "example", {"number": 8, "result": "SUCCESS", "building": False}
+            )
+        self.assertTrue(handled)
+        self.assertTrue(monitor.build_already_processed("example", 8))
+        mock_http.post.assert_not_called()
+
+    @patch.object(monitor, "get_job_parameterization", return_value=False)
+    @patch.object(monitor, "jenkins_get", return_value=Mock(text="build failed"))
+    @patch.object(monitor, "analyze_build_failure", return_value={
+        "failure_category": "APPLICATION",
+        "root_cause": "Application test failed",
+        "evidence": ["test assertion failed"],
+        "recommended_action": "Review the failing test",
+        "confidence": 0.95,
+        "retry_safe": False,
+    })
+    @patch.object(monitor, "choose_remediation", return_value=("MANUAL_REVIEW", "Not retryable"))
+    @patch.object(monitor.httpx, "post")
+    def test_incident_api_failure_leaves_build_unprocessed_for_next_poll(
+        self, mock_post, _mock_policy, _mock_analyzer, _mock_jenkins, _mock_parameterized
+    ):
+        mock_post.side_effect = RuntimeError("incident API unavailable")
+        handled = monitor.process_build(
+            "example", {"number": 9, "result": "FAILURE", "building": False}
+        )
+        self.assertFalse(handled)
+        self.assertFalse(monitor.build_already_processed("example", 9))
+
+    @patch.object(monitor, "get_job_parameterization", return_value=False)
+    @patch.object(monitor, "jenkins_get", return_value=Mock(text="build failed"))
+    @patch.object(monitor, "analyze_build_failure", return_value={
+        "failure_category": "APPLICATION",
+        "root_cause": "Application test failed",
+        "evidence": ["test assertion failed"],
+        "recommended_action": "Review the failing test",
+        "confidence": 0.95,
+        "retry_safe": False,
+    })
+    @patch.object(monitor, "choose_remediation", return_value=("MANUAL_REVIEW", "Not retryable"))
+    @patch.object(monitor.httpx, "post")
+    def test_duplicate_incident_response_is_still_recorded(
+        self, mock_post, _mock_policy, _mock_analyzer, _mock_jenkins, _mock_parameterized
+    ):
+        mock_post.return_value = Mock(
+            raise_for_status=lambda: None,
+            json=lambda: {"incident_id": "existing-id", "created": False},
+        )
+        handled = monitor.process_build(
+            "example", {"number": 10, "result": "FAILURE", "building": False}
+        )
+        self.assertTrue(handled)
+        self.assertTrue(monitor.build_already_processed("example", 10))
+        self.assertEqual(mock_post.call_count, 1)
 
 
 if __name__ == "__main__":
