@@ -53,9 +53,9 @@ load_env(BASE_DIR / "secrets" / "jenkins.env")
 SLACK_BOT_TOKEN = os.environ["SLACK_BOT_TOKEN"]
 SLACK_APP_TOKEN = os.environ["SLACK_APP_TOKEN"]
 SLACK_SIGNING_SECRET = os.environ["SLACK_SIGNING_SECRET"]
-JENKINS_URL = os.environ["JENKINS_URL"].rstrip("/")
+JENKINS_URL = os.getenv("JENKINS_URL", "http://localhost:8080").rstrip("/")
 JENKINS_USER = os.environ["JENKINS_USER"]
-JENKINS_API_TOKEN = os.environ["JENKINS_API_TOKEN"]
+JENKINS_API_TOKEN = os.getenv("JENKINS_API_TOKEN") or os.environ["JENKINS_TOKEN"]
 
 parsed_jenkins_url = urlparse(JENKINS_URL)
 if parsed_jenkins_url.scheme not in {"http", "https"} or not parsed_jenkins_url.netloc:
