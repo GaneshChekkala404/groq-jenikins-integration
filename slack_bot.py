@@ -61,9 +61,11 @@ parsed_jenkins_url = urlparse(JENKINS_URL)
 if parsed_jenkins_url.scheme not in {"http", "https"} or not parsed_jenkins_url.netloc:
     raise RuntimeError("JENKINS_URL must be an absolute HTTP(S) URL")
 
+# Temporary bootstrap allowlist. Move this value to secrets/slack.env after
+# the first deployment, then remove this default from source control.
 ALLOWED_USER_IDS = {
     item.strip()
-    for item in os.getenv("SLACK_ALLOWED_USER_IDS", "").split(",")
+    for item in os.getenv("SLACK_ALLOWED_USER_IDS", "U0CV9KS5B0T").split(",")
     if item.strip()
 }
 if not ALLOWED_USER_IDS:
