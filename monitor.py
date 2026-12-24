@@ -140,11 +140,12 @@ def get_build_history(job_path: str, job_name: str, *, page_size: int = 100) -> 
 
         # A processed build in this newest-first page means older pages are
         # already covered by prior polls. Still process every item in this page.
-        if any(
+        page_is_fully_processed = all(
             item.get("number") is not None
             and build_already_processed(job_name, int(item["number"]))
             for item in page
-        ):
+        )
+        if page_is_fully_processed:
             found_processed_overlap = True
         if first_scan or found_processed_overlap or len(page) < page_size:
             break
