@@ -181,7 +181,7 @@ def build_log_command(ack, body, respond, logger):
                 },
                 {
                     "type": "section",
-                    "text": {"type": "mrkdwn", "text": f"\\`\\`\\`{output}\\`\\`\\`"},
+                    "text": {"type": "mrkdwn", "text": f"```{output}```"},
                 },
             ],
         )
