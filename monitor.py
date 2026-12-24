@@ -39,7 +39,7 @@ MONITOR_JOBS = {
 RETRY_ALLOWED_JOBS = csv_env("JENKINS_RETRY_ALLOWED_JOBS")
 POLL_INTERVAL = max(15, int(os.getenv("JENKINS_POLL_INTERVAL", "60")))
 HTTP_TIMEOUT = float(os.getenv("JENKINS_HTTP_TIMEOUT", "20"))
-INCIDENT_API = os.getenv("INCIDENT_API", "http://127.0.0.1:8000").rstrip("/")
+INCIDENT_API = os.getenv("INCIDENT_API", "http://127.0.0.1:8090").rstrip("/")
 STATE_DB = Path(os.getenv("MONITOR_STATE_DB", str(BASE_DIR / "monitor_state.db")))
 
 
