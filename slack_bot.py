@@ -77,11 +77,23 @@ if not ALLOWED_USER_IDS:
         "permitted to run Jenkins slash commands."
     )
 
-JOB_PATH = "/".join(
-    f"job/{quote(part, safe='')}" for part in JENKINS_JOB_NAME.split("/") if part
-)
-if not JOB_PATH:
-    raise RuntimeError("JENKINS_JOB_NAME cannot be empty")
+FEATURE_JOB_NAME = os.getenv(
+    "JENKINS_FEATURE_JOB_NAME", "groq-jenkins-ai-feature"
+).strip()
+
+
+def build_job_path(job_name: str) -> str:
+    """Build a safely encoded Jenkins folder/job path from fixed configuration."""
+    path = "/".join(
+        f"job/{quote(part, safe='')}" for part in job_name.split("/") if part
+    )
+    if not path:
+        raise RuntimeError("Jenkins job name cannot be empty")
+    return path
+
+
+JOB_PATH = build_job_path(JENKINS_JOB_NAME)
+FEATURE_JOB_PATH = build_job_path(FEATURE_JOB_NAME)
 
 app = App(token=SLACK_BOT_TOKEN, signing_secret=SLACK_SIGNING_SECRET)
 
@@ -134,10 +146,10 @@ def slack_user_allowed(user_id: str, respond) -> bool:
     return False
 
 
-def get_latest_build() -> dict:
+def get_latest_build(job_path: str = JOB_PATH) -> dict:
     response = jenkins_request(
         "GET",
-        f"{JOB_PATH}/lastBuild/api/json",
+        f"{job_path}/lastBuild/api/json",
         params={"tree": "number,result,building,url,timestamp,duration"},
     )
     try:
@@ -333,6 +345,78 @@ def build_log_command(ack, body, respond, logger):
     except JenkinsAPIError as exc:
         logger.exception("Slack /build-log failed")
         respond(response_type="ephemeral", text=f"Could not fetch build log: {exc}")
+
+
+# ---------------------------------------------------------------------------
+# Feature-branch Jenkins job commands. This job is configured separately in
+# Jenkins to check out feature/ai-failure-analysis-remediation.
+# ---------------------------------------------------------------------------
+
+@app.command("/build-feature")
+def build_feature_command(ack, body, respond, logger):
+    ack()
+    if not slack_user_allowed(body.get("user_id", ""), respond):
+        return
+    try:
+        response = jenkins_request("POST", f"{FEATURE_JOB_PATH}/build")
+        queue_location = response.headers.get("Location", "")
+        if queue_location:
+            queue = urlparse(queue_location)
+            if queue.netloc and queue.netloc != parsed_jenkins_url.netloc:
+                raise JenkinsAPIError("Jenkins returned an unexpected queue URL.")
+            queue_reference = queue.path
+        else:
+            queue_reference = "Jenkins accepted the request; queue URL was not returned."
+        respond(
+            response_type="ephemeral",
+            text=f"Feature build queued for *{FEATURE_JOB_NAME}* "
+                 f"(branch: feature/ai-failure-analysis-remediation).\\n{queue_reference}",
+        )
+    except JenkinsAPIError as exc:
+        logger.exception("Slack /build-feature failed")
+        respond(response_type="ephemeral", text=f"Feature build trigger failed: {exc}")
+
+
+@app.command("/build-feature-status")
+def build_feature_status_command(ack, body, respond, logger):
+    ack()
+    if not slack_user_allowed(body.get("user_id", ""), respond):
+        return
+    try:
+        build = get_latest_build(FEATURE_JOB_PATH)
+        number = build.get("number", "unknown")
+        result = build.get("result") or ("RUNNING" if build.get("building") else "UNKNOWN")
+        build_url = build.get("url", "")
+        message = f"Latest *{FEATURE_JOB_NAME}* build: *#{number}* | *{result}*"
+        if build_url:
+            message += f"\\n<{build_url}|Open feature build in Jenkins>"
+        respond(response_type="ephemeral", text=message)
+    except JenkinsAPIError as exc:
+        logger.exception("Slack /build-feature-status failed")
+        respond(response_type="ephemeral", text=f"Could not fetch feature build status: {exc}")
+
+
+@app.command("/build-feature-log")
+def build_feature_log_command(ack, body, respond, logger):
+    ack()
+    if not slack_user_allowed(body.get("user_id", ""), respond):
+        return
+    try:
+        build = get_latest_build(FEATURE_JOB_PATH)
+        number = build.get("number")
+        if number is None:
+            raise JenkinsAPIError("Jenkins did not return a latest feature build number.")
+        response = jenkins_request("GET", f"{FEATURE_JOB_PATH}/{number}/consoleText")
+        output = response.text or "(Console output is empty.)"
+        output = output[-CONSOLE_LOG_LIMIT:].replace("```", "` ` `")
+        message = (
+            f"Console output for *{FEATURE_JOB_NAME}* build *#{number}* "
+            f"(last {len(output)} characters):\\n```{output}```"
+        )
+        respond(response_type="ephemeral", text=message)
+    except JenkinsAPIError as exc:
+        logger.exception("Slack /build-feature-log failed")
+        respond(response_type="ephemeral", text=f"Could not fetch feature build log: {exc}")
 
 
 if __name__ == "__main__":
