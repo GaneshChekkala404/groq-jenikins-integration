@@ -38,7 +38,7 @@ Create a second Jenkins Pipeline job with these settings:
 
 | Setting | Value |
 | --- | --- |
-| Job name | `groq-jenkins-ai-feature` |
+| Job name | `ai-failure-analysis-remediation` |
 | Definition | Pipeline script from SCM |
 | SCM | Git |
 | Repository | `https://github.com/GaneshChekkala404/groq-jenikins-integration.git` |
@@ -54,11 +54,78 @@ The combined `slack_bot.py` supports these additional fixed-target commands:
 
 | Command | Behaviour |
 | --- | --- |
-| `/build-feature` | Queues `groq-jenkins-ai-feature`. |
+| `/build-feature` | Queues `ai-failure-analysis-remediation`. |
 | `/build-feature-status` | Reads the latest feature-job build status. |
 | `/build-feature-log` | Returns a bounded tail of the feature-job console log. |
 
 The feature job name can be overridden with `JENKINS_FEATURE_JOB_NAME` in the bot's protected environment, but Slack users cannot supply arbitrary job names. Register all three commands in the same Slack app under **Features → Slash Commands**. The running combined bot must be updated from this feature branch before these commands will be recognized.
+
+
+## AI failure analysis and human-approved remediation
+
+The feature branch adds three cooperating processes/modules:
+
+- `monitor.py` polls the configured Jenkins jobs and inspects completed `FAILURE` or `UNSTABLE` builds.
+- `ai_analyzer.py` redacts common credential patterns, bounds the console-log excerpt, calls the Groq OpenAI-compatible Chat Completions endpoint, and validates the returned JSON.
+- `incident_service.py` persists incidents in SQLite, posts Block Kit notifications to Slack, and exposes approval/rejection endpoints used by the existing Socket Mode bot.
+
+### Incident workflow
+
+1. The monitor reads the latest completed build for each `JENKINS_MONITOR_JOBS` entry.
+2. A local SQLite state table prevents the same Jenkins job/build pair from being analyzed repeatedly.
+3. The monitor downloads console output, computes a SHA-256 digest, and sends a redacted, bounded excerpt to Groq.
+4. The model returns a diagnosis, evidence, recommendation, confidence, and a retry-safety signal. Model output is treated as untrusted data.
+5. `retry_policy.py` independently chooses `RETRY_BUILD` or `MANUAL_REVIEW`. The default is manual review.
+6. The incident API stores the analysis and posts it to the configured Slack channel.
+7. Only an allowlisted Slack user can approve or reject a proposed retry.
+8. On approval, the incident API atomically claims the pending incident, rechecks the original build and Jenkins job, and queues one retry. Duplicate approval is rejected.
+
+### Retry safety policy
+
+A retry is proposed only when every condition is true:
+
+- The Jenkins result is `FAILURE` or `UNSTABLE`.
+- The exact job name is present in `JENKINS_RETRY_ALLOWED_JOBS`.
+- The job is not parameterized.
+- Groq classifies the cause as `INFRASTRUCTURE`.
+- Confidence is at least `0.85`.
+- Groq sets `retry_safe=true` and provides at least one evidence item.
+- A user in `SLACK_ALLOWED_USER_IDS` explicitly approves the Slack action.
+
+The incident service independently checks the allowlist, parameterization, original build result, and one-retry state immediately before making the Jenkins API request. `ABORTED` builds are never retried. No model-generated shell command is executed.
+
+The current Jenkins integration and feature-validation jobs are parameterized by the deployment/diagnostic booleans in the Jenkinsfile. They therefore receive `MANUAL_REVIEW`, not an automatic retry. This is intentional. Add a separate non-parameterized job to the retry allowlist only after validating its behavior.
+
+### Runtime configuration
+
+Keep secrets outside Git in the existing protected files:
+
+- `secrets/jenkins.env`: `JENKINS_URL`, `JENKINS_USER`, `JENKINS_API_TOKEN` (or legacy `JENKINS_TOKEN`).
+- `secrets/groq.env`: `GROQ_API_KEY`, optional `GROQ_MODEL`, `GROQ_API_URL`.
+- `secrets/slack.env`: `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID`, and the existing Slack bot credentials/allowlist.
+
+Set `JENKINS_MONITOR_JOBS` to a comma-separated list of exact Jenkins job names. Set `JENKINS_RETRY_ALLOWED_JOBS` separately and deliberately; leave it empty to disable retries. The default model is `openai/gpt-oss-120b`. The local incident database defaults to `ai_incidents.db`; monitor deduplication state defaults to `monitor_state.db`.
+
+### Deploying the AI services
+
+The feature-branch Jenkinsfile has a separate opt-in boolean parameter, `DEPLOY_AI_SERVICES`. It defaults to false and does not restart the Slack bot.
+
+After the feature pipeline has passed validation and tests:
+
+1. Open the dedicated `ai-failure-analysis-remediation` Jenkins job.
+2. Select **Build with Parameters**.
+3. Set `DEPLOY_AI_SERVICES=true`; leave `DEPLOY_SLACK_BOT=false`.
+4. The pipeline installs `settings.py`, `ai_analyzer.py`, `retry_policy.py`, `monitor.py`, and `incident_service.py` under `/mnt/homedroid/jenkins-ai`.
+5. It starts the incident API on `127.0.0.1:8000`, verifies its service identity through `/health`, then starts the monitor.
+6. Review `incident_service.log` and `monitor.log` through the Jenkins diagnostic stage or the host's normal log access.
+
+The API binds to loopback and must not be exposed publicly. The incident database and monitor state database are separate from the older prototype databases to avoid overwriting them.
+
+### Security and limitations
+
+Log redaction uses patterns for common token, password, authorization-header, and private-key formats. Pattern-based redaction is not a guarantee that every secret format is removed. Keep Jenkins credential masking enabled, avoid printing secrets in build logs, and do not send highly sensitive build logs to an external model without an approved data-handling decision.
+
+The first remediation is intentionally limited to one retry of an allowlisted, non-parameterized job. It does not edit source code, change Jenkins configuration, or execute generated shell commands. A successful queue response means Jenkins accepted a retry request; it does not mean the retry build passed.
 
 ## Secrets
 
