@@ -240,7 +240,7 @@ for entry in os.listdir("/proc"):
         continue
     try:
         raw = open(f"/proc/{pid}/cmdline", "rb").read()
-        args = [part.decode(errors="replace") for part in raw.split(b"\0") if part]
+        args = [part.decode(errors="replace") for part in raw.split(bytes([0])) if part]
         command = " ".join(args)
         if (
             target_dir in command
