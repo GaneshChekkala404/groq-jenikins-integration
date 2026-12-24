@@ -112,12 +112,38 @@ def get_job_parameterization(job_path: str) -> bool:
     )
 
 
-def get_latest_build(job_path: str) -> dict | None:
-    response = jenkins_get(
-        f"{job_path}/lastBuild/api/json",
-        params={"tree": "number,result,building,url,timestamp"},
+def get_build_history(job_path: str, job_name: str, *, page_size: int = 100) -> list[dict]:
+    """Fetch recent history, paging backwards until it overlaps recorded builds."""
+    builds: list[dict] = []
+    start = 0
+    found_processed_overlap = False
+
+    while True:
+        response = jenkins_get(
+            f"{job_path}/api/json",
+            params={"tree": f"builds[number,result,building,url,timestamp]{{{start},{start + page_size}}}"},
+        )
+        page = response.json().get("builds", [])
+        if not isinstance(page, list) or not page:
+            break
+        builds.extend(page)
+
+        # A processed build in this newest-first page means older pages are
+        # already covered by prior polls. Still process every item in this page.
+        if any(
+            item.get("number") is not None
+            and build_already_processed(job_name, int(item["number"]))
+            for item in page
+        ):
+            found_processed_overlap = True
+        if found_processed_overlap or len(page) < page_size:
+            break
+        start += page_size
+
+    return sorted(
+        (item for item in builds if item.get("number") is not None),
+        key=lambda item: int(item["number"]),
     )
-    return response.json()
 
 
 def create_manual_fallback(exc: Exception) -> dict:
@@ -139,16 +165,19 @@ def create_manual_fallback(exc: Exception) -> dict:
     }
 
 
-def process_failed_build(job_name: str, build: dict) -> None:
+def process_build(job_name: str, build: dict) -> None:
+    """Record every completed build and create incidents only for failures."""
     build_number = int(build["number"])
     result = str(build.get("result") or "").upper()
     build_url = str(build.get("url") or "")
 
-    if result not in {"FAILURE", "UNSTABLE"}:
-        return
-    if build.get("building"):
+    if build.get("building") or not result:
         return
     if build_already_processed(job_name, build_number):
+        return
+    if result not in {"FAILURE", "UNSTABLE"}:
+        mark_build_processed(job_name, build_number, None)
+        LOG.info("Recorded %s #%s with result %s; no incident required.", job_name, build_number, result)
         return
 
     job_path = jenkins_job_path(job_name)
@@ -208,9 +237,9 @@ def poll_once() -> None:
     for job_name in sorted(MONITOR_JOBS):
         try:
             job_path = jenkins_job_path(job_name)
-            build = get_latest_build(job_path)
-            if build:
-                process_failed_build(job_name, build)
+            builds = get_build_history(job_path, job_name)
+            for build in builds:
+                process_build(job_name, build)
         except httpx.HTTPStatusError as exc:
             LOG.error(
                 "Jenkins returned HTTP %s while checking %s",
