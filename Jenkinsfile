@@ -213,20 +213,20 @@ else:
 
 print("\\n=== Incident API port ===")
 with socket.socket() as sock:
-    occupied = sock.connect_ex(("127.0.0.1", 8000)) == 0
+    occupied = sock.connect_ex(("127.0.0.1", 8090)) == 0
 if not occupied:
-    print("OK: 127.0.0.1:8000 is available.")
+    print("OK: 127.0.0.1:8090 is available.")
 else:
     try:
-        response = httpx.get("http://127.0.0.1:8000/health", timeout=3)
+        response = httpx.get("http://127.0.0.1:8090/health", timeout=3)
         payload = response.json()
         if response.status_code == 200 and payload.get("service") == "jenkins-ai-incident-service":
-            print("OK: expected Jenkins AI incident API is already listening on port 8000.")
+            print("OK: expected Jenkins AI incident API is already listening on port 8090.")
         else:
-            print("FAIL: port 8000 is occupied by an unexpected service.")
+            print("FAIL: port 8090 is occupied by an unexpected service.")
             failed = True
     except Exception as exc:
-        print(f"FAIL: port 8000 is occupied but health check failed ({type(exc).__name__}).")
+        print(f"FAIL: port 8090 is occupied but health check failed ({type(exc).__name__}).")
         failed = True
 
 if failed:
@@ -384,9 +384,9 @@ for pid in matches:
 print("Previous AI service processes stopped, if present.")
 PY
 
-                    echo "Starting local incident API on 127.0.0.1:8000..."
+                    echo "Starting local incident API on 127.0.0.1:8090..."
                     cd "$TARGET_DIR"
-                    JENKINS_NODE_COOKIE=dontKillMe PYTHONUNBUFFERED=1 nohup "$VENV_PYTHON" -m uvicorn incident_service:app --host 127.0.0.1 --port 8000 --workers 1 >> "$SERVICE_LOG" 2>&1 </dev/null &
+                    JENKINS_NODE_COOKIE=dontKillMe PYTHONUNBUFFERED=1 nohup "$VENV_PYTHON" -m uvicorn incident_service:app --host 127.0.0.1 --port 8090 --workers 1 >> "$SERVICE_LOG" 2>&1 </dev/null &
                     SERVICE_PROCESS_PID=$!
                     echo "$SERVICE_PROCESS_PID" > "$SERVICE_PID"
                     chmod 600 "$SERVICE_PID" "$SERVICE_LOG"
@@ -396,7 +396,7 @@ PY
 import time
 import urllib.request
 
-url = "http://127.0.0.1:8000/health"
+url = "http://127.0.0.1:8090/health"
 last_error = None
 for _ in range(15):
     try:
