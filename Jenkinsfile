@@ -130,7 +130,7 @@ for name, value in required.items():
     print(f"{'OK' if ok else 'MISSING'}: {name}")
     failed = failed or not ok
 
-print("\n=== Secrets file permissions ===")
+print("\\n=== Secrets file permissions ===")
 for path in (secrets, secrets / "jenkins.env", secrets / "groq.env", secrets / "slack.env"):
     mode = stat.S_IMODE(path.stat().st_mode)
     expected = 0o700 if path.is_dir() else 0o600
@@ -139,7 +139,7 @@ for path in (secrets, secrets / "jenkins.env", secrets / "groq.env", secrets / "
     if not ok:
         failed = True
 
-print("\n=== Python runtime dependencies ===")
+print("\\n=== Python runtime dependencies ===")
 try:
     import fastapi, uvicorn, slack_bolt, slack_sdk
     print("OK: fastapi, uvicorn, slack_bolt, slack_sdk, httpx")
@@ -147,7 +147,7 @@ except ImportError as exc:
     print(f"FAIL: missing Python dependency ({type(exc).__name__})")
     failed = True
 
-print("\n=== Jenkins connectivity and monitored jobs ===")
+print("\\n=== Jenkins connectivity and monitored jobs ===")
 try:
     base_url, user, token = jenkins_credentials()
     jobs = sorted(csv_env(
@@ -170,14 +170,14 @@ except Exception as exc:
     failed = True
 
 retry_jobs = sorted(csv_env("JENKINS_RETRY_ALLOWED_JOBS"))
-print("\n=== Retry safety configuration ===")
+print("\\n=== Retry safety configuration ===")
 if retry_jobs:
     print("WARNING: Retry allowlist is not empty: " + ", ".join(retry_jobs))
     print("Review these jobs before deployment; this preflight does not trigger retries.")
 else:
     print("OK: Retry allowlist is empty; retry automation remains disabled.")
 
-print("\n=== Existing Slack bot approval compatibility ===")
+print("\\n=== Existing Slack bot approval compatibility ===")
 bot_path = target / "slack_bot.py"
 if bot_path.is_file():
     bot_source = bot_path.read_text(encoding="utf-8", errors="replace")
@@ -190,7 +190,7 @@ if bot_path.is_file():
 else:
     print("WARNING: deployed slack_bot.py was not found; approval compatibility is unverified.")
 
-print("\n=== Incident API port ===")
+print("\\n=== Incident API port ===")
 with socket.socket() as sock:
     occupied = sock.connect_ex(("127.0.0.1", 8000)) == 0
 if not occupied:
@@ -210,7 +210,7 @@ else:
 
 if failed:
     raise SystemExit("Preflight failed. No files or processes were changed.")
-print("\nPREFLIGHT PASSED. This stage made no changes and started no services.")
+print("\\nPREFLIGHT PASSED. This stage made no changes and started no services.")
 PY
                 '''
             }
