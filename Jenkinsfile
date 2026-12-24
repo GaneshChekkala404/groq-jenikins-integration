@@ -12,6 +12,11 @@ pipeline {
             defaultValue: false,
             description: 'Inspect Slack bot process state and recent application logs without printing secrets.'
         )
+        booleanParam(
+            name: 'DEPLOY_AI_SERVICES',
+            defaultValue: false,
+            description: 'Deploy the Groq failure monitor and local incident API without restarting the Slack bot.'
+        )
     }
 
     options {
@@ -57,6 +62,18 @@ pipeline {
             }
         }
 
+        stage('Install CI dependencies') {
+            steps {
+                sh '''
+                    set -eu
+                    python3 -m venv .ci-venv
+                    .ci-venv/bin/python -m pip install --disable-pip-version-check --quiet -r requirements.txt
+                    .ci-venv/bin/python -c 'import httpx, fastapi, uvicorn, slack_sdk'
+                    echo "CI dependencies installed and importable."
+                '''
+            }
+        }
+
         stage('Python syntax validation') {
             steps {
                 sh '''
@@ -76,7 +93,7 @@ pipeline {
                 sh '''
                     set -eu
                     if [ -d tests ]; then
-                        python3 -m unittest discover -s tests -p 'test_*.py' -v
+                        .ci-venv/bin/python -m unittest discover -s tests -p 'test_*.py' -v
                     else
                         echo "No tests/ directory found yet; unit tests skipped."
                     fi
@@ -120,6 +137,166 @@ pipeline {
                     else
                         echo "Slack bot log file does not exist."
                     fi
+                '''
+            }
+        }
+
+        stage('Deploy AI services') {
+            when {
+                expression { return params.DEPLOY_AI_SERVICES }
+            }
+            steps {
+                sh '''
+                    set -eu
+
+                    TARGET_DIR="/mnt/homedroid/jenkins-ai"
+                    VENV_PYTHON="$TARGET_DIR/venv/bin/python"
+                    SOURCE_DIR="$WORKSPACE"
+                    SERVICE_PID="$TARGET_DIR/incident_service.pid"
+                    MONITOR_PID="$TARGET_DIR/monitor.pid"
+                    SERVICE_LOG="$TARGET_DIR/incident_service.log"
+                    MONITOR_LOG="$TARGET_DIR/monitor.log"
+
+                    echo "Checking AI service deployment prerequisites..."
+                    [ -d "$TARGET_DIR" ] || { echo "ERROR: HomeDroid project directory is unavailable."; exit 1; }
+                    [ -x "$VENV_PYTHON" ] || { echo "ERROR: Existing virtualenv Python not found."; exit 1; }
+                    [ -f "$TARGET_DIR/secrets/jenkins.env" ] || { echo "ERROR: Jenkins secrets file is missing."; exit 1; }
+                    [ -f "$TARGET_DIR/secrets/groq.env" ] || { echo "ERROR: Groq secrets file is missing."; exit 1; }
+                    [ -f "$TARGET_DIR/secrets/slack.env" ] || { echo "ERROR: Slack secrets file is missing."; exit 1; }
+
+                    for FILE in settings.py ai_analyzer.py retry_policy.py monitor.py incident_service.py; do
+                        [ -f "$SOURCE_DIR/$FILE" ] || { echo "ERROR: Required source file missing: $FILE"; exit 1; }
+                    done
+
+                    "$VENV_PYTHON" -c 'import httpx, fastapi, uvicorn, slack_sdk' || {
+                        echo "ERROR: AI service dependencies are missing from the HomeDroid virtualenv."
+                        exit 1
+                    }
+
+                    echo "Backing up and installing AI service modules..."
+                    for FILE in settings.py ai_analyzer.py retry_policy.py monitor.py incident_service.py; do
+                        if [ -f "$TARGET_DIR/$FILE" ]; then
+                            cp "$TARGET_DIR/$FILE" "$TARGET_DIR/$FILE.pre-ai-deploy.$BUILD_NUMBER"
+                            chmod 600 "$TARGET_DIR/$FILE.pre-ai-deploy.$BUILD_NUMBER"
+                        fi
+                        cp "$SOURCE_DIR/$FILE" "$TARGET_DIR/$FILE.new"
+                        chmod 600 "$TARGET_DIR/$FILE.new"
+                        mv "$TARGET_DIR/$FILE.new" "$TARGET_DIR/$FILE"
+                    done
+
+                    echo "Stopping previous AI service processes, if present..."
+                    "$VENV_PYTHON" - "$TARGET_DIR" <<'PY'
+import os
+import signal
+import sys
+import time
+
+target_dir = os.path.realpath(sys.argv[1])
+current = os.getpid()
+ancestors = {current}
+parent = os.getppid()
+while parent > 1 and parent not in ancestors:
+    ancestors.add(parent)
+    try:
+        with open(f"/proc/{parent}/stat", encoding="utf-8") as handle:
+            parent = int(handle.read().split(") ", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        break
+
+matches = []
+for entry in os.listdir("/proc"):
+    if not entry.isdigit():
+        continue
+    pid = int(entry)
+    if pid in ancestors or pid == current:
+        continue
+    try:
+        raw = open(f"/proc/{pid}/cmdline", "rb").read()
+        args = [part.decode(errors="replace") for part in raw.split(b"\0") if part]
+        command = " ".join(args)
+        if (
+            target_dir in command
+            and ("monitor.py" in command or "incident_service:app" in command)
+        ):
+            matches.append(pid)
+    except (OSError, ProcessLookupError):
+        continue
+
+for pid in matches:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+
+deadline = time.time() + 8
+while matches and time.time() < deadline:
+    alive = []
+    for pid in matches:
+        try:
+            os.kill(pid, 0)
+            alive.append(pid)
+        except ProcessLookupError:
+            pass
+    matches = alive
+    time.sleep(0.25)
+
+for pid in matches:
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+print("Previous AI service processes stopped, if present.")
+PY
+
+                    echo "Starting local incident API on 127.0.0.1:8000..."
+                    cd "$TARGET_DIR"
+                    JENKINS_NODE_COOKIE=dontKillMe PYTHONUNBUFFERED=1 nohup "$VENV_PYTHON" -m uvicorn incident_service:app --host 127.0.0.1 --port 8000 --workers 1 >> "$SERVICE_LOG" 2>&1 </dev/null &
+                    SERVICE_PROCESS_PID=$!
+                    echo "$SERVICE_PROCESS_PID" > "$SERVICE_PID"
+                    chmod 600 "$SERVICE_PID" "$SERVICE_LOG"
+
+                    echo "Waiting for incident API health check..."
+                    "$VENV_PYTHON" - <<'PY'
+import time
+import urllib.request
+
+url = "http://127.0.0.1:8000/health"
+last_error = None
+for _ in range(15):
+    try:
+        with urllib.request.urlopen(url, timeout=2) as response:
+            if response.status == 200:
+                print("Incident API health check passed.")
+                break
+    except Exception as exc:
+        last_error = exc
+        time.sleep(1)
+else:
+    raise SystemExit(f"Incident API failed health check: {type(last_error).__name__}")
+PY
+
+                    if ! kill -0 "$SERVICE_PROCESS_PID" 2>/dev/null; then
+                        echo "ERROR: Incident API process is not running."
+                        tail -80 "$SERVICE_LOG" || true
+                        exit 1
+                    fi
+
+                    echo "Starting Jenkins AI monitor..."
+                    JENKINS_NODE_COOKIE=dontKillMe PYTHONUNBUFFERED=1 nohup "$VENV_PYTHON" -u "$TARGET_DIR/monitor.py" >> "$MONITOR_LOG" 2>&1 </dev/null &
+                    MONITOR_PROCESS_PID=$!
+                    echo "$MONITOR_PROCESS_PID" > "$MONITOR_PID"
+                    chmod 600 "$MONITOR_PID" "$MONITOR_LOG"
+                    sleep 3
+
+                    if ! kill -0 "$MONITOR_PROCESS_PID" 2>/dev/null; then
+                        echo "ERROR: Jenkins AI monitor exited during startup. Recent log:"
+                        tail -80 "$MONITOR_LOG" || true
+                        exit 1
+                    fi
+
+                    echo "Incident API PID: $SERVICE_PROCESS_PID"
+                    echo "Jenkins AI monitor PID: $MONITOR_PROCESS_PID"
+                    echo "AI services deployed. Check /health and monitor.log for runtime status."
                 '''
             }
         }
