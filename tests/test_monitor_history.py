@@ -12,9 +12,10 @@ import monitor
 
 class BuildHistoryTests(unittest.TestCase):
     @patch.object(monitor, "has_processed_builds", return_value=False)
+    @patch.object(monitor, "build_already_processed")
     @patch.object(monitor, "jenkins_get")
     def test_first_scan_reads_only_latest_page_and_returns_oldest_first(
-        self, mock_get, _mock_has_state
+        self, mock_get, _mock_processed, _mock_has_state
     ):
         mock_get.return_value = Mock(
             json=lambda: {
