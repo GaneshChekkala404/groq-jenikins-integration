@@ -33,73 +33,18 @@ pipeline {
             }
         }
 
-        stage('Export existing AI source for review') {
+        stage('Validate runtime') {
             steps {
                 sh '''
                     set -eu
-                    SOURCE_DIR="/mnt/homedroid/jenkins-ai"
-                    EXPORT_DIR="$WORKSPACE/recovered-source"
-                    mkdir -p "$EXPORT_DIR"
-
-                    # Export only the two requested Python source files.
-                    # Never copy secrets, environment files, databases, logs, or tokens.
-                    for FILE in monitor.py incident_service.py; do
-                        if [ -f "$SOURCE_DIR/$FILE" ]; then
-                            cp "$SOURCE_DIR/$FILE" "$EXPORT_DIR/$FILE"
-                            chmod 600 "$EXPORT_DIR/$FILE"
-                            echo "Collected $FILE"
-                        else
-                            echo "Not found: $FILE"
-                        fi
-                    done
-
-                    echo "Source files collected:"
-                    for FILE in "$EXPORT_DIR"/*.py; do
-                        [ -f "$FILE" ] || continue
-                        wc -c "$FILE"
-                    done
-                '''
-                archiveArtifacts artifacts: 'recovered-source/*.py', allowEmptyArchive: true, fingerprint: true
-            }
-        }
-
-        stage('Repository validation') {
-            steps {
-                sh '''
-                    set -eu
-                    echo "Repository: ${GIT_URL:-unknown}"
-                    echo "Branch: ${BRANCH_NAME:-unknown}"
-                    echo "Commit: ${GIT_COMMIT:-unknown}"
-                    echo "Workspace: $PWD"
-                    echo
-                    echo "Project files:"
-                    find . -type f ! -path './.git/*' ! -path './.venv/*' ! -path './.ci-venv/*' ! -path './venv/*' | sort | head -200
-                '''
-            }
-        }
-
-        stage('Python toolchain') {
-            steps {
-                sh '''
-                    set -eu
-                    if ! command -v python3 >/dev/null 2>&1; then
-                        echo "ERROR: python3 is required on the Jenkins agent."
+                    VENV_PYTHON="/mnt/homedroid/jenkins-ai/venv/bin/python"
+                    [ -x "$VENV_PYTHON" ] || {
+                        echo "ERROR: Existing HomeDroid virtualenv is unavailable."
                         exit 1
-                    fi
-                    python3 --version
-                    python3 -m pip --version || true
-                '''
-            }
-        }
-
-        stage('Install CI dependencies') {
-            steps {
-                sh '''
-                    set -eu
-                    python3 -m venv .ci-venv
-                    .ci-venv/bin/python -m pip install --disable-pip-version-check --quiet -r requirements.txt
-                    .ci-venv/bin/python -c 'import httpx, fastapi, uvicorn, slack_sdk'
-                    echo "CI dependencies installed and importable."
+                    }
+                    "$VENV_PYTHON" --version
+                    "$VENV_PYTHON" -c 'import httpx, fastapi, uvicorn, slack_sdk, slack_bolt'
+                    echo "Existing runtime and required Python dependencies are available."
                 '''
             }
         }
@@ -108,12 +53,8 @@ pipeline {
             steps {
                 sh '''
                     set -eu
-                    find . -type f -name '*.py' ! -path './.git/*' ! -path './.ci-venv/*' ! -path './.venv/*' ! -path './venv/*' ! -path '*/__pycache__/*' -print0 | xargs -0 -r python3 -m py_compile
-                    if [ -d tests ]; then
-                        for TEST_FILE in tests/test_*.py; do
-                            [ -f "$TEST_FILE" ] && python3 -m py_compile "$TEST_FILE"
-                        done
-                    fi
+                    VENV_PYTHON="/mnt/homedroid/jenkins-ai/venv/bin/python"
+                    find . -type f -name '*.py' ! -path './.git/*' ! -path './.ci-venv/*' ! -path './.venv/*' ! -path './venv/*' ! -path '*/__pycache__/*' -print0 | xargs -0 -r "$VENV_PYTHON" -m py_compile
                     echo "Python syntax validation passed."
                 '''
             }
@@ -123,10 +64,11 @@ pipeline {
             steps {
                 sh '''
                     set -eu
+                    VENV_PYTHON="/mnt/homedroid/jenkins-ai/venv/bin/python"
                     if [ -d tests ]; then
-                        .ci-venv/bin/python -m unittest discover -s tests -p 'test_*.py' -v
+                        "$VENV_PYTHON" -m unittest discover -s tests -p 'test_*.py' -v
                     else
-                        echo "No tests/ directory found yet; unit tests skipped."
+                        echo "No tests/ directory found; unit tests skipped."
                     fi
                 '''
             }
