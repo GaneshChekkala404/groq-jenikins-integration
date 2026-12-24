@@ -148,7 +148,11 @@ for entry in os.listdir("/proc"):
     try:
         raw = open(f"/proc/{pid}/cmdline", "rb").read()
         args = [part.decode(errors="replace") for part in raw.split(b"\\0") if part]
-        if any(os.path.realpath(arg) == target for arg in args):
+        cwd = os.readlink(f"/proc/{pid}/cwd")
+        if any(
+            (os.path.realpath(arg) if os.path.isabs(arg) else os.path.realpath(os.path.join(cwd, arg))) == target
+            for arg in args
+        ):
             matches.append(pid)
     except (OSError, ProcessLookupError):
         continue
