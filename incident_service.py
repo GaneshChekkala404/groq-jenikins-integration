@@ -317,7 +317,7 @@ def queue_one_retry(job_name: str, build_number: int, expected_result: str) -> s
 
         location = trigger.headers.get("Location", "")
         if not location:
-            return ""
+            raise RuntimeError("Jenkins accepted no identifiable queue location; retry was not confirmed.")
         parsed = urlparse(location)
         if parsed.netloc and parsed.netloc != urlparse(base_url).netloc:
             raise RuntimeError("Jenkins returned a queue URL outside the configured Jenkins host.")
