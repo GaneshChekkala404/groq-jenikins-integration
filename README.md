@@ -105,3 +105,18 @@ python3 slack_bot.py
 Run this as the single existing Slack bot process under your process supervisor. Stop the previous `slack_bot.py` process before replacing its file and restarting it. Do not print or paste the contents of either secrets file when troubleshooting.
 
 The `/build` command queues the configured job; `/build-status` reads the latest build; `/build-log` returns a bounded tail of the latest console output. These commands do not invoke Groq.
+
+### Deploy from Jenkins
+
+The Jenkinsfile has an opt-in boolean parameter named `DEPLOY_SLACK_BOT`, defaulting to `false`. Ordinary validation builds do not touch the running bot.
+
+To deploy, open the Jenkins job's **Build with Parameters** page, enable `DEPLOY_SLACK_BOT`, and start the build. The deploy stage expects the Jenkins agent to run on the HomeDroid host (or have the same filesystem and process namespace) and requires access to:
+
+- `/mnt/homedroid/jenkins-ai/`
+- `/mnt/homedroid/jenkins-ai/venv/bin/python`
+- `/mnt/homedroid/jenkins-ai/secrets/slack.env`
+- `/mnt/homedroid/jenkins-ai/secrets/jenkins.env`
+
+The stage backs up the current `slack_bot.py`, installs the checked-out version, attempts to stop an existing process running that exact script, and starts the updated bot with the existing virtualenv. It writes `slack_bot.pid` and appends output to `slack_bot.log`. If the new process exits immediately, the previous script file is restored. Review Jenkins console output and then test the Slack commands.
+
+**Important:** a successful pipeline validation does not prove deployment access. If the Jenkins agent is isolated in a container/PRoot namespace, or runs under an account without write/process permissions for the target, the deploy stage will fail its preflight checks. Do not expose secrets in build logs. The deploy stage intentionally does not print environment values.
