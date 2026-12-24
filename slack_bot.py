@@ -116,7 +116,10 @@ def jenkins_request(method: str, path: str, **kwargs) -> httpx.Response:
             f"Jenkins job/build was not found. Verify JENKINS_JOB_NAME='{JENKINS_JOB_NAME}'."
         )
     if response.status_code >= 400:
-        raise JenkinsAPIError(f"Jenkins returned HTTP {response.status_code}.")
+        # Keep a short response excerpt to help diagnose Jenkins API errors.
+        detail = " ".join(response.text.split())[:300]
+        suffix = f" Response: {detail}" if detail else ""
+        raise JenkinsAPIError(f"Jenkins returned HTTP {response.status_code}.{suffix}")
     return response
 
 
@@ -271,7 +274,7 @@ def build_command(ack, body, respond, logger):
     if not slack_user_allowed(body.get("user_id", ""), respond):
         return
     try:
-        response = jenkins_request("POST", f"{JOB_PATH}/build")
+        response = jenkins_request("POST", f"{JOB_PATH}/buildWithParameters")
         queue_location = response.headers.get("Location", "")
         if queue_location:
             queue = urlparse(queue_location)
