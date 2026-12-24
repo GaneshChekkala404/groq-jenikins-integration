@@ -80,7 +80,9 @@ pipeline {
                     set -eu
                     python3 -m py_compile ai_analyzer.py incident_service.py monitor.py retry_policy.py settings.py slack_bot.py slack_jenkins_commands.py
                     if [ -d tests ]; then
-                        find tests -type f -name "test_*.py" -exec python3 -m py_compile {} \\;
+                        for TEST_FILE in tests/test_*.py; do
+                            [ -f "$TEST_FILE" ] && python3 -m py_compile "$TEST_FILE"
+                        done
                     fi
                     echo "Python syntax validation passed."
                 '''
