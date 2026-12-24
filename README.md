@@ -116,7 +116,7 @@ After the feature pipeline has passed validation and tests:
 2. Select **Build with Parameters**.
 3. Set `DEPLOY_AI_SERVICES=true`; leave `DEPLOY_SLACK_BOT=false`.
 4. The pipeline installs `settings.py`, `ai_analyzer.py`, `retry_policy.py`, `monitor.py`, and `incident_service.py` under `/mnt/homedroid/jenkins-ai`.
-5. It starts the incident API on `127.0.0.1:8000`, verifies its service identity through `/health`, then starts the monitor.
+5. It starts the incident API on `127.0.0.1:8090`, verifies its service identity through `/health`, then starts the monitor.
 6. Review `incident_service.log` and `monitor.log` through the Jenkins diagnostic stage or the host's normal log access.
 
 The API binds to loopback and must not be exposed publicly. The incident database and monitor state database are separate from the older prototype databases to avoid overwriting them.
