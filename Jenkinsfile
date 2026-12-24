@@ -43,7 +43,7 @@ pipeline {
                     echo "Workspace: $PWD"
                     echo
                     echo "Project files:"
-                    find . -type f ! -path './.git/*' ! -path './.venv/*' ! -path './venv/*' | sort | head -200
+                    find . -type f ! -path './.git/*' ! -path './.venv/*' ! -path './.ci-venv/*' ! -path './venv/*' | sort | head -200
                 '''
             }
         }
@@ -78,12 +78,11 @@ pipeline {
             steps {
                 sh '''
                     set -eu
-                    if find . -type f -name "*.py" ! -path "./.venv/*" ! -path "./venv/*" | grep -q .; then
-                        python3 -m compileall -q .
-                        echo "Python syntax validation passed."
-                    else
-                        echo "No Python files found yet; syntax validation skipped."
+                    python3 -m py_compile ai_analyzer.py incident_service.py monitor.py retry_policy.py settings.py slack_bot.py slack_jenkins_commands.py
+                    if [ -d tests ]; then
+                        find tests -type f -name "test_*.py" -exec python3 -m py_compile {} \\;
                     fi
+                    echo "Python syntax validation passed."
                 '''
             }
         }
@@ -216,7 +215,7 @@ for entry in os.listdir("/proc"):
         command = " ".join(args)
         if (
             target_dir in command
-            and ("monitor.py" in command or "incident_service:app" in command)
+            and ("monitor.py" in command or "incident_service:app" in command or "incident_service.py" in command)
         ):
             matches.append(pid)
     except (OSError, ProcessLookupError):
@@ -266,6 +265,10 @@ for _ in range(15):
     try:
         with urllib.request.urlopen(url, timeout=2) as response:
             if response.status == 200:
+                import json
+                payload = json.loads(response.read().decode("utf-8"))
+                if payload.get("service") != "jenkins-ai-incident-service":
+                    raise RuntimeError("An unexpected process is listening on the incident API port.")
                 print("Incident API health check passed.")
                 break
     except Exception as exc:
