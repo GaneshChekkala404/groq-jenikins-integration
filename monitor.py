@@ -180,72 +180,84 @@ def create_manual_fallback(exc: Exception) -> dict:
     }
 
 
-def process_build(job_name: str, build: dict) -> None:
-    """Record every completed build and create incidents only for failures."""
+def process_build(job_name: str, build: dict) -> bool:
+    """Return True when handled; False when this build must block later builds."""
     build_number = int(build["number"])
     result = str(build.get("result") or "").upper()
-    build_url = str(build.get("url") or "")
 
+    # Jenkins build numbers are ordered. Never advance past an unfinished build.
     if build.get("building") or not result:
-        return
+        LOG.info("Build %s #%s is not complete; pausing this job's history scan.", job_name, build_number)
+        return False
     if build_already_processed(job_name, build_number):
-        return
+        return True
     if result not in {"FAILURE", "UNSTABLE"}:
         mark_build_processed(job_name, build_number, None)
         LOG.info("Recorded %s #%s with result %s; no incident required.", job_name, build_number, result)
-        return
-
-    job_path = jenkins_job_path(job_name)
-    job_is_parameterized = get_job_parameterization(job_path)
-    log_response = jenkins_get(f"{job_path}/{build_number}/consoleText")
-    console_log = log_response.text or ""
-    log_digest = hashlib.sha256(console_log.encode("utf-8", errors="replace")).hexdigest()
+        return True
 
     try:
-        analysis = analyze_build_failure(
-            job_name=job_name,
-            build_number=build_number,
+        build_url = str(build.get("url") or "")
+        job_path = jenkins_job_path(job_name)
+        job_is_parameterized = get_job_parameterization(job_path)
+        log_response = jenkins_get(f"{job_path}/{build_number}/consoleText")
+        console_log = log_response.text or ""
+        log_digest = hashlib.sha256(console_log.encode("utf-8", errors="replace")).hexdigest()
+
+        try:
+            analysis = analyze_build_failure(
+                job_name=job_name,
+                build_number=build_number,
+                build_result=result,
+                console_log=console_log,
+            )
+        except Exception as exc:
+            LOG.exception("Groq analysis failed for %s #%s", job_name, build_number)
+            analysis = create_manual_fallback(exc)
+
+        action, action_reason = choose_remediation(
+            analysis,
             build_result=result,
-            console_log=console_log,
+            job_name=job_name,
+            job_is_parameterized=job_is_parameterized,
+            allowed_jobs=RETRY_ALLOWED_JOBS,
         )
-    except Exception as exc:
-        LOG.exception("Groq analysis failed for %s #%s", job_name, build_number)
-        analysis = create_manual_fallback(exc)
 
-    action, action_reason = choose_remediation(
-        analysis,
-        build_result=result,
-        job_name=job_name,
-        job_is_parameterized=job_is_parameterized,
-        allowed_jobs=RETRY_ALLOWED_JOBS,
-    )
-
-    incident_payload = {
-        "job_name": job_name,
-        "build_number": build_number,
-        "build_result": result,
-        "build_url": build_url,
-        "analysis": analysis,
-        "proposed_action": action,
-        "action_reason": action_reason,
-        "log_sha256": log_digest,
-        "job_is_parameterized": job_is_parameterized,
-    }
-    response = httpx.post(
-        f"{INCIDENT_API}/incidents",
-        json=incident_payload,
-        timeout=HTTP_TIMEOUT,
-    )
-    response.raise_for_status()
-    incident = response.json()
-    mark_build_processed(job_name, build_number, incident.get("incident_id"))
-    LOG.info(
-        "Created incident %s for %s #%s; proposed action=%s",
-        incident.get("incident_id"),
-        job_name,
-        build_number,
-        action,
-    )
+        incident_payload = {
+            "job_name": job_name,
+            "build_number": build_number,
+            "build_result": result,
+            "build_url": build_url,
+            "analysis": analysis,
+            "proposed_action": action,
+            "action_reason": action_reason,
+            "log_sha256": log_digest,
+            "job_is_parameterized": job_is_parameterized,
+        }
+        response = httpx.post(
+            f"{INCIDENT_API}/incidents",
+            json=incident_payload,
+            timeout=HTTP_TIMEOUT,
+        )
+        response.raise_for_status()
+        incident = response.json()
+        mark_build_processed(job_name, build_number, incident.get("incident_id"))
+        LOG.info(
+            "Processed incident %s for %s #%s; proposed action=%s; created=%s",
+            incident.get("incident_id"),
+            job_name,
+            build_number,
+            action,
+            incident.get("created", True),
+        )
+        return True
+    except Exception:
+        LOG.exception(
+            "Could not finish processing %s #%s; it will be retried on the next poll.",
+            job_name,
+            build_number,
+        )
+        return False
 
 
 def poll_once() -> None:
@@ -254,7 +266,8 @@ def poll_once() -> None:
             job_path = jenkins_job_path(job_name)
             builds = get_build_history(job_path, job_name)
             for build in builds:
-                process_build(job_name, build)
+                if not process_build(job_name, build):
+                    break
         except httpx.HTTPStatusError as exc:
             LOG.error(
                 "Jenkins returned HTTP %s while checking %s",
