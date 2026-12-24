@@ -1,6 +1,7 @@
 """Deterministic safety policy for AI-proposed Jenkins remediation."""
 from __future__ import annotations
 
+import math
 from typing import Any
 
 
@@ -38,7 +39,7 @@ def choose_remediation(
     except (TypeError, ValueError):
         confidence = 0.0
 
-    if confidence < minimum_confidence:
+    if not math.isfinite(confidence) or confidence < minimum_confidence:
         return MANUAL_ACTION, (
             f"Analysis confidence {confidence:.2f} is below the "
             f"{minimum_confidence:.2f} retry threshold."
