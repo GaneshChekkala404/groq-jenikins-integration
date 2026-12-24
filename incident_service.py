@@ -6,6 +6,7 @@ import logging
 import os
 import sqlite3
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -76,8 +77,22 @@ def connect_db() -> sqlite3.Connection:
     return connection
 
 
+@contextmanager
+def db_session():
+    """Commit on success, roll back on failure, and always close the connection."""
+    connection = connect_db()
+    try:
+        yield connection
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
 def initialize_db() -> None:
-    with connect_db() as connection:
+    with db_session() as connection:
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS incidents (
@@ -316,7 +331,7 @@ def startup() -> None:
 
 @app.get("/health")
 def health() -> dict:
-    with connect_db() as connection:
+    with db_session() as connection:
         connection.execute("SELECT 1")
     return {"status": "ok", "service": "jenkins-ai-incident-service", "version": "2.0.0"}
 
@@ -360,7 +375,7 @@ def create_incident(payload: IncidentCreate) -> dict:
         "expires_at": expires_at,
     }
 
-    with connect_db() as connection:
+    with db_session() as connection:
         cursor = connection.execute(
             """
             INSERT OR IGNORE INTO incidents (
@@ -395,7 +410,7 @@ def create_incident(payload: IncidentCreate) -> dict:
 @app.get("/incidents")
 def list_incidents(limit: int = 50, status: str | None = None) -> list[dict]:
     limit = min(max(limit, 1), 200)
-    with connect_db() as connection:
+    with db_session() as connection:
         if status:
             rows = connection.execute(
                 "SELECT * FROM incidents WHERE status=? ORDER BY created_at DESC LIMIT ?",
@@ -411,7 +426,7 @@ def list_incidents(limit: int = 50, status: str | None = None) -> list[dict]:
 
 @app.get("/incidents/{incident_id}")
 def get_incident(incident_id: str) -> dict:
-    with connect_db() as connection:
+    with db_session() as connection:
         row = get_incident_or_404(connection, incident_id)
     return serialize_incident(row)
 
@@ -419,7 +434,7 @@ def get_incident(incident_id: str) -> dict:
 @app.post("/incidents/{incident_id}/approve")
 def approve_incident(incident_id: str, decision: DecisionRequest | None = None) -> dict:
     now = utc_now().isoformat()
-    with connect_db() as connection:
+    with db_session() as connection:
         row = get_incident_or_404(connection, incident_id)
         if row["status"] != "PENDING":
             raise HTTPException(status_code=409, detail="Incident is no longer pending.")
@@ -428,6 +443,7 @@ def approve_incident(incident_id: str, decision: DecisionRequest | None = None) 
                 "UPDATE incidents SET status='EXPIRED', updated_at=? WHERE incident_id=?",
                 (now, incident_id),
             )
+            connection.commit()
             raise HTTPException(status_code=409, detail="Incident approval has expired.")
         if row["proposed_action"] != "RETRY_BUILD":
             raise HTTPException(
@@ -464,7 +480,7 @@ def approve_incident(incident_id: str, decision: DecisionRequest | None = None) 
         queue_url = queue_one_retry(job_name, build_number, build_result)
     except Exception as exc:
         LOG.exception("Approved retry failed for incident %s", incident_id)
-        with connect_db() as connection:
+        with db_session() as connection:
             connection.execute(
                 """
                 UPDATE incidents
@@ -475,7 +491,7 @@ def approve_incident(incident_id: str, decision: DecisionRequest | None = None) 
             )
         raise HTTPException(status_code=502, detail="Retry request failed; see incident audit record.")
 
-    with connect_db() as connection:
+    with db_session() as connection:
         connection.execute(
             """
             UPDATE incidents
@@ -491,7 +507,7 @@ def approve_incident(incident_id: str, decision: DecisionRequest | None = None) 
 @app.post("/incidents/{incident_id}/reject")
 def reject_incident(incident_id: str, decision: DecisionRequest | None = None) -> dict:
     now = utc_now().isoformat()
-    with connect_db() as connection:
+    with db_session() as connection:
         row = get_incident_or_404(connection, incident_id)
         if row["status"] != "PENDING":
             raise HTTPException(status_code=409, detail="Incident is no longer pending.")
