@@ -105,12 +105,33 @@ from urllib.parse import quote
 
 import httpx
 
-from settings import csv_env, jenkins_credentials, load_project_environment
-
-load_project_environment()
-
 target = Path("/mnt/homedroid/jenkins-ai")
 secrets = target / "secrets"
+
+# Preflight runs against the deployed environment, not the source checkout.
+# Load its secret files directly so this check does not depend on settings.py
+# already being deployed.
+for filename in ("jenkins.env", "groq.env", "slack.env"):
+    env_file = secrets / filename
+    for raw_line in env_file.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+def csv_env(name, default=""):
+    return {item.strip() for item in os.getenv(name, default).split(",") if item.strip()}
+
+def jenkins_credentials():
+    base_url = os.getenv("JENKINS_URL", "").strip().rstrip("/")
+    user = os.getenv("JENKINS_USER", "").strip()
+    token = (os.getenv("JENKINS_API_TOKEN") or os.getenv("JENKINS_TOKEN") or "").strip()
+    if not base_url or not user or not token:
+        raise RuntimeError("Jenkins URL, username, or API token is missing.")
+    if not base_url.startswith(("http://", "https://")):
+        raise RuntimeError("JENKINS_URL must start with http:// or https://")
+    return base_url, user, token
 required = {
     "JENKINS_URL": os.getenv("JENKINS_URL", "").strip(),
     "JENKINS_USER": os.getenv("JENKINS_USER", "").strip(),
