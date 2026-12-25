@@ -49,6 +49,7 @@ class AnalysisPayload(BaseModel):
     root_cause: str = Field(min_length=1, max_length=2000)
     evidence: list[str] = Field(default_factory=list, max_length=5)
     recommended_action: str = Field(min_length=1, max_length=1500)
+    fix_plan: list[str] = Field(default_factory=list, max_length=5)
     confidence: float = Field(ge=0.0, le=1.0)
     retry_safe: bool = False
 
@@ -105,6 +106,7 @@ def initialize_db() -> None:
                 failure_category TEXT NOT NULL,
                 root_cause TEXT NOT NULL,
                 evidence_json TEXT NOT NULL,
+                fix_plan_json TEXT NOT NULL DEFAULT '[]',
                 recommendation TEXT NOT NULL,
                 confidence REAL NOT NULL,
                 retry_safe INTEGER NOT NULL,
@@ -124,6 +126,16 @@ def initialize_db() -> None:
             )
             """
         )
+        # Migrate databases created by the earlier v2 schema without dropping history.
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(incidents)").fetchall()
+        }
+        if "fix_plan_json" not in columns:
+            connection.execute(
+                "ALTER TABLE incidents ADD COLUMN fix_plan_json TEXT NOT NULL DEFAULT '[]'"
+            )
+
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status)"
         )
@@ -136,6 +148,7 @@ def utc_now() -> datetime:
 def serialize_incident(row: sqlite3.Row) -> dict:
     item = dict(row)
     item["evidence"] = json.loads(item.pop("evidence_json"))
+    item["fix_plan"] = json.loads(item.pop("fix_plan_json", "[]"))
     item["retry_safe"] = bool(item["retry_safe"])
     item["job_is_parameterized"] = bool(item["job_is_parameterized"])
     return item
@@ -200,6 +213,20 @@ def notify_slack(incident: dict) -> bool:
                 },
             },
         ]
+
+        blocks.append(
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": "*Proposed fix plan*\\n"
+                    + ("\\n".join(
+                        f"{index + 1}. {item[:700]}"
+                        for index, item in enumerate(incident.get("fix_plan", [])[:5])
+                    ) or "No safe, specific fix steps could be determined from the available evidence."),
+                },
+            }
+        )
 
         if incident["proposed_action"] == "RETRY_BUILD":
             blocks.append(
@@ -383,6 +410,7 @@ def create_incident(payload: IncidentCreate) -> dict:
         "failure_category": analysis.failure_category.upper(),
         "root_cause": analysis.root_cause,
         "evidence_json": json.dumps(analysis.evidence),
+        "fix_plan_json": json.dumps(analysis.fix_plan),
         "recommendation": analysis.recommended_action,
         "confidence": analysis.confidence,
         "retry_safe": int(analysis.retry_safe),
@@ -401,13 +429,13 @@ def create_incident(payload: IncidentCreate) -> dict:
             """
             INSERT OR IGNORE INTO incidents (
                 incident_id, job_name, build_number, build_result, build_url,
-                failure_category, root_cause, evidence_json, recommendation,
+                failure_category, root_cause, evidence_json, fix_plan_json, recommendation,
                 confidence, retry_safe, proposed_action, action_reason,
                 job_is_parameterized, log_sha256, status, created_at,
                 updated_at, expires_at
             ) VALUES (
                 :incident_id, :job_name, :build_number, :build_result, :build_url,
-                :failure_category, :root_cause, :evidence_json, :recommendation,
+                :failure_category, :root_cause, :evidence_json, :fix_plan_json, :recommendation,
                 :confidence, :retry_safe, :proposed_action, :action_reason,
                 :job_is_parameterized, :log_sha256, :status, :created_at,
                 :updated_at, :expires_at
