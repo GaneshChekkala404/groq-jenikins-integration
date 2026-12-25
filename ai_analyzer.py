@@ -41,7 +41,11 @@ Return exactly one JSON object with these keys:
   DEPENDENCY, APPLICATION, UNKNOWN
 - root_cause: concise evidence-based explanation; say what is unknown when needed
 - evidence: array of up to five short exact or close-paraphrase log observations
-- recommended_action: practical human-readable next step, no commands
+- recommended_action: concise summary of the best next action, no commands
+- fix_plan: array of up to five ordered, practical repair steps. Be specific to
+  the evidence. If a safe fix cannot be determined, return an empty array.
+  Do not include shell commands, executable code, or pretend an unverified fix
+  is guaranteed to work.
 - confidence: number from 0.0 to 1.0
 - retry_safe: boolean; true only when the evidence strongly indicates a transient
   external infrastructure condition that may clear on one retry. It must be false
@@ -119,6 +123,14 @@ def validate_analysis(raw: dict[str, Any]) -> dict[str, Any]:
     if not recommendation:
         recommendation = "Review the failed build log and identify the first actionable error."
 
+    raw_fix_plan = raw.get("fix_plan", [])
+    fix_plan = []
+    if isinstance(raw_fix_plan, list):
+        for item in raw_fix_plan[:5]:
+            value = str(item).strip()
+            if value:
+                fix_plan.append(value[:700])
+
     try:
         confidence = float(raw.get("confidence", 0.0))
     except (TypeError, ValueError):
@@ -132,6 +144,7 @@ def validate_analysis(raw: dict[str, Any]) -> dict[str, Any]:
         "root_cause": root_cause,
         "evidence": evidence,
         "recommended_action": recommendation,
+        "fix_plan": fix_plan,
         "confidence": confidence,
         "retry_safe": raw.get("retry_safe") is True,
     }
