@@ -123,6 +123,7 @@ class ProcessBuildSafetyTests(unittest.TestCase):
         self.assertFalse(handled)
         self.assertFalse(monitor.build_already_processed("example", 9))
 
+    @patch.object(monitor, "get_retry_build_origin", return_value=None)
     @patch.object(monitor, "get_job_parameterization", return_value=False)
     @patch.object(monitor, "jenkins_get", return_value=Mock(text="build failed"))
     @patch.object(monitor, "analyze_build_failure", return_value={
@@ -136,7 +137,7 @@ class ProcessBuildSafetyTests(unittest.TestCase):
     @patch.object(monitor, "choose_remediation", return_value=("MANUAL_REVIEW", "Not retryable"))
     @patch.object(monitor.httpx, "post")
     def test_duplicate_incident_response_is_still_recorded(
-        self, mock_post, _mock_policy, _mock_analyzer, _mock_jenkins, _mock_parameterized
+        self, mock_post, _mock_policy, _mock_analyzer, _mock_jenkins, _mock_parameterized, _mock_retry_origin
     ):
         mock_post.return_value = Mock(
             raise_for_status=lambda: None,
