@@ -144,6 +144,43 @@ class IncidentServiceTests(unittest.TestCase):
         self.assertEqual(result["status"], "RETRY_FAILED")
         self.assertIsNone(result["retry_build_number"])
 
+    def test_retry_build_lineage_is_queryable_by_job_and_build(self):
+        incident_id = self.make_retryable_incident()
+        with incident_service.db_session() as connection:
+            connection.execute(
+                "UPDATE incidents SET retry_build_number=? WHERE incident_id=?",
+                (20, incident_id),
+            )
+
+        result = incident_service.get_retry_build_origin(
+            job_name="stateless-worker",
+            build_number=20,
+        )
+
+        self.assertTrue(result["is_retry"])
+        self.assertEqual(result["source_incident_id"], incident_id)
+
+    def test_retry_build_number_cannot_change_after_assignment(self):
+        incident_id = self.make_retryable_incident()
+        with incident_service.db_session() as connection:
+            connection.execute(
+                "UPDATE incidents SET retry_build_number=? WHERE incident_id=?",
+                (20, incident_id),
+            )
+
+        with self.assertRaises(HTTPException) as raised:
+            incident_service.update_retry_status(
+                incident_id,
+                incident_service.RetryVerificationUpdate(
+                    status="RETRY_SUCCEEDED",
+                    retry_build_number=21,
+                    retry_result="SUCCESS",
+                ),
+            )
+
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertIn("immutable", raised.exception.detail)
+
     def test_retry_status_cannot_be_changed_from_pending(self):
         payload = self.make_payload()
         with patch.object(incident_service, "notify_slack", return_value=False):
