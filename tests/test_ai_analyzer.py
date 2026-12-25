@@ -19,6 +19,7 @@ class FakeResponse:
                             '"root_cause":"Temporary DNS resolution failure.",'
                             '"evidence":["Could not resolve host"],'
                             '"recommended_action":"Check DNS and retry after recovery.",'
+                            '"fix_plan":["Confirm resolver reachability.","Check the agent DNS configuration."],'
                             '"confidence":0.91,"retry_safe":true}'
                         )
                     }
