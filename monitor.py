@@ -339,8 +339,8 @@ def update_retry_incident(incident_id: str, payload: dict) -> None:
     response.raise_for_status()
 
 
-def queue_item_api_url(queue_url: str) -> str:
-    """Validate a Jenkins queue URL before using it for a follow-up API request."""
+def queue_item_id(queue_url: str) -> str:
+    """Validate the configured Jenkins host/context and extract its numeric queue ID."""
     configured = urlparse(JENKINS_URL)
     queue = urlparse(queue_url)
     if queue.netloc and queue.netloc != configured.netloc:
@@ -356,7 +356,37 @@ def queue_item_api_url(queue_url: str) -> str:
     match = re.fullmatch(r"/queue/item/([0-9]+)/?", queue_path)
     if not match:
         raise ValueError("Jenkins returned an invalid queue item URL.")
-    return f"{JENKINS_URL}/queue/item/{match.group(1)}/api/json"
+    return match.group(1)
+
+
+def queue_item_api_url(queue_url: str) -> str:
+    return f"{JENKINS_URL}/queue/item/{queue_item_id(queue_url)}/api/json"
+
+
+def find_build_by_queue_id(job_name: str, queue_id: str) -> dict | None:
+    """Recover a build after Jenkins has garbage-collected its temporary queue item."""
+    response = jenkins_get(
+        f"{jenkins_job_path(job_name)}/api/json",
+        params={"tree": "builds[number,queueId,result,building,url]{0,500}"},
+    )
+    builds = response.json().get("builds", [])
+    for build in builds:
+        if str(build.get("queueId", "")) == str(queue_id):
+            return build
+    return None
+
+
+def queue_item_is_pending(queue_id: str) -> bool:
+    response = httpx.get(
+        f"{JENKINS_URL}/queue/api/json",
+        params={"tree": "items[id]"},
+        auth=(JENKINS_USER, JENKINS_TOKEN),
+        timeout=HTTP_TIMEOUT,
+        follow_redirects=False,
+    )
+    response.raise_for_status()
+    items = response.json().get("items", [])
+    return any(str(item.get("id", "")) == str(queue_id) for item in items)
 
 
 def inspect_retry_build(incident: dict, build_number: int, build_url: str = "") -> None:
@@ -428,14 +458,62 @@ def verify_retry_incident(incident: dict) -> None:
         return
 
     queue_url = str(incident.get("queue_url") or "")
-    response = httpx.get(
-        queue_item_api_url(queue_url),
-        auth=(JENKINS_USER, JENKINS_TOKEN),
-        timeout=HTTP_TIMEOUT,
-        follow_redirects=False,
-    )
-    response.raise_for_status()
-    queue_item = response.json()
+    try:
+        response = httpx.get(
+            queue_item_api_url(queue_url),
+            auth=(JENKINS_USER, JENKINS_TOKEN),
+            timeout=HTTP_TIMEOUT,
+            follow_redirects=False,
+        )
+        response.raise_for_status()
+        queue_item = response.json()
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code != 404:
+            raise
+
+        # Jenkins queue entries are temporary. Once one starts, it may vanish
+        # before the next monitor poll. Recover the build using its persistent
+        # queueId property in the job's recent build history.
+        queue_id = queue_item_id(queue_url)
+        matching_build = find_build_by_queue_id(str(incident["job_name"]), queue_id)
+        if matching_build and matching_build.get("number"):
+            LOG.info(
+                "Recovered Jenkins build #%s for expired queue item %s.",
+                matching_build["number"],
+                queue_id,
+            )
+            inspect_retry_build(
+                incident,
+                int(matching_build["number"]),
+                str(matching_build.get("url") or ""),
+            )
+            return
+
+        # A 404 can also mean the item is still pending on installations with
+        # queue API quirks. Keep it pending if it still appears in the live queue.
+        if queue_item_is_pending(queue_id):
+            return
+
+        update_retry_incident(
+            incident_id,
+            {
+                "status": "RETRY_FAILED",
+                "retry_build_number": None,
+                "retry_build_url": "",
+                "retry_result": "UNKNOWN_QUEUE_STATE",
+                "execution_error": (
+                    "Jenkins no longer exposes this queue item and no matching build "
+                    "was found in the job's recent history. The retry outcome could "
+                    "not be verified; no additional retry was scheduled."
+                ),
+            },
+        )
+        LOG.error(
+            "Could not correlate expired Jenkins queue item %s to a build for incident %s.",
+            queue_id,
+            incident_id,
+        )
+        return
 
     if queue_item.get("cancelled"):
         why = queue_item.get("why")
