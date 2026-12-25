@@ -225,6 +225,19 @@ def create_manual_fallback(exc: Exception) -> dict:
     }
 
 
+def get_retry_build_origin(job_name: str, build_number: int) -> str | None:
+    response = httpx.get(
+        f"{INCIDENT_API}/retry-builds",
+        params={"job_name": job_name, "build_number": build_number},
+        timeout=HTTP_TIMEOUT,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if payload.get("is_retry") is True:
+        return str(payload.get("source_incident_id") or "")
+    return None
+
+
 def process_build(job_name: str, build: dict) -> bool:
     """Return True when handled; False when this build must block later builds."""
     build_number = int(build["number"])
@@ -242,6 +255,18 @@ def process_build(job_name: str, build: dict) -> bool:
         return True
 
     try:
+        retry_source = get_retry_build_origin(job_name, build_number)
+        if retry_source is not None:
+            mark_build_processed(job_name, build_number, retry_source or None)
+            LOG.info(
+                "Skipping new remediation proposal for %s #%s because it is already "
+                "the approved retry of incident %s.",
+                job_name,
+                build_number,
+                retry_source or "unknown",
+            )
+            return True
+
         build_url = str(build.get("url") or "")
         job_path = jenkins_job_path(job_name)
         job_is_parameterized = get_job_parameterization(job_path)
@@ -473,6 +498,10 @@ def verify_queued_retries() -> None:
 
 
 def poll_once() -> None:
+    # Link queued retry items to their Jenkins build before scanning build history.
+    # This prevents a fast failed retry from being mistaken for a fresh failure.
+    verify_queued_retries()
+
     for job_name in sorted(MONITOR_JOBS):
         try:
             job_path = jenkins_job_path(job_name)
@@ -489,8 +518,6 @@ def poll_once() -> None:
             )
         except Exception:
             LOG.exception("Failed to process monitored Jenkins job %s", job_name)
-
-    verify_queued_retries()
 
 
 def main() -> None:
