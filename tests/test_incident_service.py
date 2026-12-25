@@ -89,6 +89,78 @@ class IncidentServiceTests(unittest.TestCase):
         self.assertEqual(raised.exception.status_code, 409)
         self.assertIn("no automated remediation", raised.exception.detail)
 
+    def make_retryable_incident(self):
+        analysis = {
+            "failure_category": "INFRASTRUCTURE",
+            "root_cause": "Temporary DNS resolution failure.",
+            "evidence": ["Could not resolve host"],
+            "recommended_action": "Restore DNS and review agent connectivity.",
+            "fix_plan": ["Check DNS resolution.", "Confirm agent network connectivity."],
+            "confidence": 0.96,
+            "retry_safe": True,
+        }
+        payload = self.make_payload(
+            analysis=analysis,
+            proposed_action="RETRY_BUILD",
+        )
+        with patch.object(incident_service, "notify_slack", return_value=False):
+            incident = incident_service.create_incident(payload)
+        with incident_service.db_session() as connection:
+            connection.execute(
+                "UPDATE incidents SET status='RETRY_QUEUED', retry_count=1, queue_url=? WHERE incident_id=?",
+                ("http://jenkins.example/queue/item/44/", incident["incident_id"]),
+            )
+        return incident["incident_id"]
+
+    def test_retry_status_can_be_updated_after_jenkins_reports_success(self):
+        incident_id = self.make_retryable_incident()
+
+        result = incident_service.update_retry_status(
+            incident_id,
+            incident_service.RetryVerificationUpdate(
+                status="RETRY_SUCCEEDED",
+                retry_build_number=20,
+                retry_build_url="http://jenkins.example/job/stateless-worker/20/",
+                retry_result="SUCCESS",
+            ),
+        )
+
+        self.assertEqual(result["status"], "RETRY_SUCCEEDED")
+        self.assertEqual(result["retry_build_number"], 20)
+        self.assertEqual(result["retry_result"], "SUCCESS")
+
+    def test_cancelled_retry_can_fail_before_jenkins_assigns_build_number(self):
+        incident_id = self.make_retryable_incident()
+
+        result = incident_service.update_retry_status(
+            incident_id,
+            incident_service.RetryVerificationUpdate(
+                status="RETRY_FAILED",
+                retry_result="CANCELLED",
+                execution_error="Queue item was cancelled.",
+            ),
+        )
+
+        self.assertEqual(result["status"], "RETRY_FAILED")
+        self.assertIsNone(result["retry_build_number"])
+
+    def test_retry_status_cannot_be_changed_from_pending(self):
+        payload = self.make_payload()
+        with patch.object(incident_service, "notify_slack", return_value=False):
+            incident = incident_service.create_incident(payload)
+
+        with self.assertRaises(HTTPException) as raised:
+            incident_service.update_retry_status(
+                incident["incident_id"],
+                incident_service.RetryVerificationUpdate(
+                    status="RETRY_SUCCEEDED",
+                    retry_build_number=20,
+                    retry_result="SUCCESS",
+                ),
+            )
+
+        self.assertEqual(raised.exception.status_code, 409)
+
 
 if __name__ == "__main__":
     unittest.main()
