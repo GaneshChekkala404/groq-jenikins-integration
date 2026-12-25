@@ -54,11 +54,13 @@ policy and a human approval are required before a retry can happen."""
 
 _SECRET_PATTERNS = [
     (re.compile(r"(?i)(authorization\s*:\s*bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)(authorization\s*:\s*basic\s+)[A-Za-z0-9+/=]+"), r"\1[REDACTED]"),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED_AWS_ACCESS_KEY]"),
+    (re.compile(r"(?i)(aws_secret_access_key|secret_access_key)\s*[:=]\s*[^\s,;]+"), r"\1=[REDACTED]"),
     (re.compile(r"\b(xox[baprs]-)[A-Za-z0-9-]{10,}\b"), r"\1[REDACTED]"),
     (re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{20,})\b"), "[REDACTED_GITHUB_TOKEN]"),
-    (re.compile(r"(?i)(password|passwd|client_secret|api[_-]?key|access[_-]?token)\s*[:=]\s*[^\s,;]+"), r"\1=[REDACTED]"),
-    (re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
+    (re.compile(r"(?i)((?:password|passwd|token|secret|client_secret|api[_-]?key|access[_-]?token)\s*[:=]\s*)[^\s,;]+"), r"\1[REDACTED]"),
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
 ]
 
 
