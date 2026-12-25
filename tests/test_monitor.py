@@ -10,6 +10,17 @@ os.environ.setdefault("JENKINS_API_TOKEN", "test-token")
 import monitor
 
 
+class FakeResponse:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self.payload
+
+
 class MonitorTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -67,6 +78,64 @@ class MonitorTests(unittest.TestCase):
         self.assertFalse(result["retry_safe"])
         self.assertEqual(result["confidence"], 0.0)
         self.assertEqual(len(result["fix_plan"]), 3)
+
+    def test_queued_retry_records_success_after_jenkins_build_completes(self):
+        incident = {
+            "incident_id": "incident-123",
+            "status": "RETRY_QUEUED",
+            "job_name": "stateless-worker",
+            "queue_url": "http://jenkins.invalid/queue/item/25/",
+        }
+        queue_response = FakeResponse({
+            "cancelled": False,
+            "executable": {
+                "number": 32,
+                "url": "http://jenkins.invalid/job/stateless-worker/32/",
+            },
+        })
+        build_response = FakeResponse({
+            "number": 32,
+            "result": "SUCCESS",
+            "building": False,
+            "url": "http://jenkins.invalid/job/stateless-worker/32/",
+        })
+
+        with patch.object(monitor, "JENKINS_URL", "http://jenkins.invalid"):
+            with patch("monitor.httpx.get", side_effect=[queue_response, build_response]):
+                with patch.object(monitor, "update_retry_incident") as update:
+                    monitor.verify_retry_incident(incident)
+
+        payload = update.call_args.args[1]
+        self.assertEqual(payload["status"], "RETRY_SUCCEEDED")
+        self.assertEqual(payload["retry_build_number"], 32)
+        self.assertEqual(payload["retry_result"], "SUCCESS")
+
+    def test_cancelled_queue_item_is_recorded_without_build_number(self):
+        incident = {
+            "incident_id": "incident-456",
+            "status": "RETRY_QUEUED",
+            "job_name": "stateless-worker",
+            "queue_url": "http://jenkins.invalid/queue/item/26/",
+        }
+        queue_response = FakeResponse({
+            "cancelled": True,
+            "why": {"shortDescription": "Queue item was cancelled."},
+        })
+
+        with patch.object(monitor, "JENKINS_URL", "http://jenkins.invalid"):
+            with patch("monitor.httpx.get", return_value=queue_response):
+                with patch.object(monitor, "update_retry_incident") as update:
+                    monitor.verify_retry_incident(incident)
+
+        payload = update.call_args.args[1]
+        self.assertEqual(payload["status"], "RETRY_FAILED")
+        self.assertIsNone(payload["retry_build_number"])
+        self.assertEqual(payload["retry_result"], "CANCELLED")
+
+    def test_external_queue_url_is_rejected(self):
+        with patch.object(monitor, "JENKINS_URL", "http://jenkins.invalid"):
+            with self.assertRaises(ValueError):
+                monitor.queue_item_api_url("http://attacker.invalid/queue/item/25/")
 
 
 if __name__ == "__main__":
