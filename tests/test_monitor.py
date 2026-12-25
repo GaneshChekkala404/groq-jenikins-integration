@@ -234,7 +234,7 @@ class MonitorTests(unittest.TestCase):
                             monitor.verify_retry_incident(incident)
 
         payload = update.call_args.args[1]
-        self.assertEqual(payload["status"], "RETRY_FAILED")
+        self.assertEqual(payload["status"], "RETRY_UNVERIFIED")
         self.assertEqual(payload["retry_result"], "UNKNOWN_QUEUE_STATE")
         self.assertIsNone(payload["retry_build_number"])
 
