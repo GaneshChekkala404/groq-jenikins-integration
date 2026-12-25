@@ -66,7 +66,7 @@ The feature job name can be overridden with `JENKINS_FEATURE_JOB_NAME` in the bo
 The feature branch adds three cooperating processes/modules:
 
 - `monitor.py` polls the configured Jenkins jobs and inspects completed `FAILURE` or `UNSTABLE` builds.
-- `ai_analyzer.py` redacts common credential patterns, bounds the console-log excerpt, calls the Groq OpenAI-compatible Chat Completions endpoint, and validates the returned JSON.
+- `ai_analyzer.py` redacts common credential patterns, bounds the console-log excerpt, calls the Groq OpenAI-compatible Chat Completions endpoint, and validates a structured diagnosis plus an ordered `fix_plan`.
 - `incident_service.py` persists incidents in SQLite, posts Block Kit notifications to Slack, and exposes approval/rejection endpoints used by the existing Socket Mode bot.
 
 ### Incident workflow
@@ -74,7 +74,7 @@ The feature branch adds three cooperating processes/modules:
 1. The monitor reads the latest completed build for each `JENKINS_MONITOR_JOBS` entry.
 2. A local SQLite state table prevents the same Jenkins job/build pair from being analyzed repeatedly.
 3. The monitor downloads console output, computes a SHA-256 digest, and sends a redacted, bounded excerpt to Groq.
-4. The model returns a diagnosis, evidence, recommendation, confidence, and a retry-safety signal. Model output is treated as untrusted data.
+4. The model returns a diagnosis, evidence, recommendation, an ordered repair plan, confidence, and a retry-safety signal. The repair plan is persisted and displayed in Slack for human review. Model output is treated as untrusted data.
 5. `retry_policy.py` independently chooses `RETRY_BUILD` or `MANUAL_REVIEW`. The default is manual review.
 6. The incident API stores the analysis and posts it to the configured Slack channel.
 7. Only an allowlisted Slack user can approve or reject a proposed retry.
