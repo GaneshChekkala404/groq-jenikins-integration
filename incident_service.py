@@ -628,7 +628,7 @@ def update_retry_status(incident_id: str, update: RetryVerificationUpdate) -> di
                 status_code=409,
                 detail=f"Cannot change retry status from {current} to {update.status}.",
             )
-        if update.status in {"RETRY_RUNNING", "RETRY_SUCCEEDED", "RETRY_FAILED"}:
+        if update.status in {"RETRY_RUNNING", "RETRY_SUCCEEDED"}:
             if update.retry_build_number is None:
                 raise HTTPException(
                     status_code=422,
