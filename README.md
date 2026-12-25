@@ -74,7 +74,7 @@ The feature branch adds three cooperating processes/modules:
 1. The monitor reads the latest completed build for each `JENKINS_MONITOR_JOBS` entry.
 2. A local SQLite state table prevents the same Jenkins job/build pair from being analyzed repeatedly.
 3. The monitor downloads console output, computes a SHA-256 digest, and sends a redacted, bounded excerpt to Groq.
-4. The model returns a diagnosis, evidence, recommendation, an ordered repair plan, confidence, and a retry-safety signal. The repair plan is persisted and displayed in Slack for human review. Model output is treated as untrusted data.
+4. The model returns a diagnosis, evidence, recommendation, an ordered repair plan, a confidence score, and a retry-safety signal. The confidence score is the model's own estimate, not a statistically calibrated probability. The repair plan is persisted and displayed in Slack for human review. Model output is treated as untrusted data and escaped before Slack rendering.
 5. `retry_policy.py` independently chooses `RETRY_BUILD` or `MANUAL_REVIEW`. The default is manual review.
 6. The incident API stores the analysis and posts it to the configured Slack channel.
 7. Only an allowlisted Slack user can approve or reject a proposed retry.
