@@ -157,6 +157,87 @@ class MonitorTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 monitor.queue_item_api_url("http://attacker.invalid/queue/item/25/")
 
+    def test_expired_queue_item_is_correlated_to_build_by_queue_id(self):
+        incident = {
+            "incident_id": "incident-789",
+            "status": "RETRY_QUEUED",
+            "job_name": "stateless-worker",
+            "queue_url": "http://jenkins.invalid/queue/item/77/",
+        }
+        request = monitor.httpx.Request("GET", incident["queue_url"] + "api/json")
+        response = monitor.httpx.Response(404, request=request)
+        missing_queue_error = monitor.httpx.HTTPStatusError(
+            "queue item expired", request=request, response=response
+        )
+
+        with patch.object(monitor, "JENKINS_URL", "http://jenkins.invalid"):
+            with patch("monitor.httpx.get", side_effect=missing_queue_error):
+                with patch.object(
+                    monitor,
+                    "find_build_by_queue_id",
+                    return_value={
+                        "number": 42,
+                        "queueId": 77,
+                        "url": "http://jenkins.invalid/job/stateless-worker/42/",
+                    },
+                ) as find_build:
+                    with patch.object(monitor, "inspect_retry_build") as inspect:
+                        monitor.verify_retry_incident(incident)
+
+        find_build.assert_called_once_with("stateless-worker", "77")
+        inspect.assert_called_once_with(
+            incident,
+            42,
+            "http://jenkins.invalid/job/stateless-worker/42/",
+        )
+
+    def test_expired_queue_item_is_left_pending_when_still_in_live_queue(self):
+        incident = {
+            "incident_id": "incident-790",
+            "status": "RETRY_QUEUED",
+            "job_name": "stateless-worker",
+            "queue_url": "http://jenkins.invalid/queue/item/78/",
+        }
+        request = monitor.httpx.Request("GET", incident["queue_url"] + "api/json")
+        response = monitor.httpx.Response(404, request=request)
+        missing_queue_error = monitor.httpx.HTTPStatusError(
+            "queue item not directly readable", request=request, response=response
+        )
+
+        with patch.object(monitor, "JENKINS_URL", "http://jenkins.invalid"):
+            with patch("monitor.httpx.get", side_effect=missing_queue_error):
+                with patch.object(monitor, "find_build_by_queue_id", return_value=None):
+                    with patch.object(monitor, "queue_item_is_pending", return_value=True):
+                        with patch.object(monitor, "update_retry_incident") as update:
+                            monitor.verify_retry_incident(incident)
+
+        update.assert_not_called()
+
+    def test_expired_unmatched_queue_item_is_marked_unverified_not_retried(self):
+        incident = {
+            "incident_id": "incident-791",
+            "status": "RETRY_QUEUED",
+            "job_name": "stateless-worker",
+            "queue_url": "http://jenkins.invalid/queue/item/79/",
+        }
+        request = monitor.httpx.Request("GET", incident["queue_url"] + "api/json")
+        response = monitor.httpx.Response(404, request=request)
+        missing_queue_error = monitor.httpx.HTTPStatusError(
+            "queue item expired", request=request, response=response
+        )
+
+        with patch.object(monitor, "JENKINS_URL", "http://jenkins.invalid"):
+            with patch("monitor.httpx.get", side_effect=missing_queue_error):
+                with patch.object(monitor, "find_build_by_queue_id", return_value=None):
+                    with patch.object(monitor, "queue_item_is_pending", return_value=False):
+                        with patch.object(monitor, "update_retry_incident") as update:
+                            monitor.verify_retry_incident(incident)
+
+        payload = update.call_args.args[1]
+        self.assertEqual(payload["status"], "RETRY_FAILED")
+        self.assertEqual(payload["retry_result"], "UNKNOWN_QUEUE_STATE")
+        self.assertIsNone(payload["retry_build_number"])
+
 
 if __name__ == "__main__":
     unittest.main()
