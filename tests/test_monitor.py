@@ -110,6 +110,24 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(payload["retry_build_number"], 32)
         self.assertEqual(payload["retry_result"], "SUCCESS")
 
+    def test_approved_retry_build_is_not_processed_as_a_new_incident(self):
+        monitor.mark_build_processed("sample-job", 6, None)
+        build = {"number": 7, "result": "FAILURE", "building": False}
+
+        with patch.object(monitor, "get_retry_build_origin", return_value="source-incident"):
+            with patch.object(monitor, "analyze_build_failure") as analyze:
+                handled = monitor.process_build("sample-job", build)
+
+        self.assertTrue(handled)
+        self.assertTrue(monitor.build_already_processed("sample-job", 7))
+        with sqlite3.connect(monitor.STATE_DB) as connection:
+            row = connection.execute(
+                "SELECT incident_id FROM processed_builds WHERE job_name=? AND build_number=?",
+                ("sample-job", 7),
+            ).fetchone()
+        self.assertEqual(row[0], "source-incident")
+        analyze.assert_not_called()
+
     def test_cancelled_queue_item_is_recorded_without_build_number(self):
         incident = {
             "incident_id": "incident-456",
