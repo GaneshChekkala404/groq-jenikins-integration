@@ -4,10 +4,11 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import sqlite3
 import time
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import httpx
 
@@ -304,6 +305,173 @@ def process_build(job_name: str, build: dict) -> bool:
         return False
 
 
+def update_retry_incident(incident_id: str, payload: dict) -> None:
+    response = httpx.post(
+        f"{INCIDENT_API}/incidents/{incident_id}/retry-status",
+        json=payload,
+        timeout=HTTP_TIMEOUT,
+    )
+    response.raise_for_status()
+
+
+def queue_item_api_url(queue_url: str) -> str:
+    """Validate a Jenkins queue URL before using it for a follow-up API request."""
+    configured = urlparse(JENKINS_URL)
+    queue = urlparse(queue_url)
+    if queue.netloc and queue.netloc != configured.netloc:
+        raise ValueError("Jenkins queue URL points to an unexpected host.")
+
+    configured_prefix = configured.path.rstrip("/")
+    queue_path = queue.path
+    if configured_prefix:
+        if not queue_path.startswith(configured_prefix + "/"):
+            raise ValueError("Jenkins queue URL is outside the configured Jenkins context path.")
+        queue_path = queue_path[len(configured_prefix):]
+
+    match = re.fullmatch(r"/queue/item/([0-9]+)/?", queue_path)
+    if not match:
+        raise ValueError("Jenkins returned an invalid queue item URL.")
+    return f"{JENKINS_URL}/queue/item/{match.group(1)}/api/json"
+
+
+def retry_build_api_url(job_name: str, build_number: int) -> str:
+    job_path = jenkins_job_path(job_name)
+    return f"{JENKINS_URL}/{job_path}/{build_number}/api/json"
+
+
+def inspect_retry_build(incident: dict, build_number: int, build_url: str = "") -> None:
+    response = jenkins_get(
+        f"{jenkins_job_path(incident['job_name'])}/{build_number}/api/json",
+        params={"tree": "number,result,building,url"},
+    )
+    build = response.json()
+    if build.get("building"):
+        LOG.info(
+            "Approved retry for incident %s is running as build #%s.",
+            incident["incident_id"],
+            build_number,
+        )
+        update_retry_incident(
+            incident["incident_id"],
+            {
+                "status": "RETRY_RUNNING",
+                "retry_build_number": build_number,
+                "retry_build_url": str(build.get("url") or build_url),
+                "retry_result": "",
+                "execution_error": "",
+            },
+        )
+        return
+
+    result = str(build.get("result") or "").upper()
+    if result == "SUCCESS":
+        status = "RETRY_SUCCEEDED"
+        error = ""
+    else:
+        status = "RETRY_FAILED"
+        error = f"Approved retry completed with Jenkins result: {result or 'UNKNOWN'}."
+
+    update_retry_incident(
+        incident["incident_id"],
+        {
+            "status": status,
+            "retry_build_number": build_number,
+            "retry_build_url": str(build.get("url") or build_url),
+            "retry_result": result or "UNKNOWN",
+            "execution_error": error,
+        },
+    )
+    LOG.info(
+        "Retry verification for incident %s completed with status %s.",
+        incident["incident_id"],
+        status,
+    )
+
+
+def verify_retry_incident(incident: dict) -> None:
+    """Resolve a queued retry to a Jenkins build and record its terminal result."""
+    incident_id = str(incident["incident_id"])
+    status = str(incident.get("status", "")).upper()
+
+    if status == "RETRY_RUNNING":
+        build_number = incident.get("retry_build_number")
+        if not build_number:
+            raise ValueError("RETRY_RUNNING incident has no retry build number.")
+        inspect_retry_build(
+            incident,
+            int(build_number),
+            str(incident.get("retry_build_url") or ""),
+        )
+        return
+
+    if status != "RETRY_QUEUED":
+        return
+
+    queue_url = str(incident.get("queue_url") or "")
+    response = httpx.get(
+        queue_item_api_url(queue_url),
+        auth=(JENKINS_USER, JENKINS_TOKEN),
+        timeout=HTTP_TIMEOUT,
+        follow_redirects=False,
+    )
+    response.raise_for_status()
+    queue_item = response.json()
+
+    if queue_item.get("cancelled"):
+        why = queue_item.get("why")
+        if isinstance(why, dict):
+            why = why.get("shortDescription") or why.get("description")
+        error = str(why or "Jenkins cancelled the retry queue item.")
+        update_retry_incident(
+            incident_id,
+            {
+                "status": "RETRY_FAILED",
+                "retry_build_number": None,
+                "retry_build_url": "",
+                "retry_result": "CANCELLED",
+                "execution_error": error[:1000],
+            },
+        )
+        LOG.warning("Jenkins cancelled retry queue item for incident %s.", incident_id)
+        return
+
+    executable = queue_item.get("executable")
+    if not isinstance(executable, dict) or not executable.get("number"):
+        # Jenkins has accepted the request but has not assigned an executor yet.
+        return
+
+    build_number = int(executable["number"])
+    build_url = str(executable.get("url") or "")
+    inspect_retry_build(incident, build_number, build_url)
+
+
+def verify_queued_retries() -> None:
+    """Poll incidents awaiting execution or a terminal retry result."""
+    for status in ("RETRY_QUEUED", "RETRY_RUNNING"):
+        try:
+            response = httpx.get(
+                f"{INCIDENT_API}/incidents",
+                params={"status": status, "limit": 100},
+                timeout=HTTP_TIMEOUT,
+            )
+            response.raise_for_status()
+            incidents = response.json()
+            if not isinstance(incidents, list):
+                raise ValueError("Incident API returned an invalid incident list.")
+        except Exception:
+            LOG.exception("Could not retrieve incidents with status %s.", status)
+            continue
+
+        for incident in incidents:
+            try:
+                verify_retry_incident(incident)
+            except Exception:
+                LOG.exception(
+                    "Could not verify retry outcome for incident %s.",
+                    incident.get("incident_id", "unknown"),
+                )
+
+
 def poll_once() -> None:
     for job_name in sorted(MONITOR_JOBS):
         try:
@@ -321,6 +489,8 @@ def poll_once() -> None:
             )
         except Exception:
             LOG.exception("Failed to process monitored Jenkins job %s", job_name)
+
+    verify_queued_retries()
 
 
 def main() -> None:
