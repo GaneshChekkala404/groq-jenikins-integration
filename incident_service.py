@@ -396,7 +396,7 @@ def health() -> dict:
 def root() -> dict:
     return {
         "service": "Jenkins AI Incident Service",
-        "version": "2.0.0",
+        "version": "2.1.0",
         "workflow": "analyze -> propose -> human approval -> allowlisted retry -> audit",
     }
 
