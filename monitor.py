@@ -497,7 +497,7 @@ def verify_retry_incident(incident: dict) -> None:
         update_retry_incident(
             incident_id,
             {
-                "status": "RETRY_FAILED",
+                "status": "RETRY_UNVERIFIED",
                 "retry_build_number": None,
                 "retry_build_url": "",
                 "retry_result": "UNKNOWN_QUEUE_STATE",
