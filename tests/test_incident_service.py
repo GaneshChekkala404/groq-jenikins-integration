@@ -36,6 +36,7 @@ class IncidentServiceTests(unittest.TestCase):
                 "root_cause": "A deterministic application exception occurred.",
                 "evidence": ["Null pointer exception in application code"],
                 "recommended_action": "Inspect the failing application code.",
+                "fix_plan": ["Locate the exception source.", "Add a regression test."],
                 "confidence": 0.97,
                 "retry_safe": True,
             },
@@ -57,6 +58,7 @@ class IncidentServiceTests(unittest.TestCase):
         self.assertFalse(second["created"])
         self.assertEqual(first["incident_id"], second["incident_id"])
         self.assertEqual(first["status"], "PENDING")
+        self.assertEqual(first["fix_plan"], ["Locate the exception source.", "Add a regression test."])
 
     def test_api_downgrades_unsafe_retry_proposal_to_manual_review(self):
         with patch.object(incident_service, "notify_slack", return_value=False):
