@@ -33,7 +33,7 @@ MONITOR_JOBS = {
     normalize_legacy_job_name(name)
     for name in csv_env(
         "JENKINS_MONITOR_JOBS",
-        os.getenv("JENKINS_JOB_NAME", "groq-jenkins-integration"),
+        "groq-jenkins-integration,ai-failure-analysis-remediation",
     )
 }
 RETRY_ALLOWED_JOBS = csv_env("JENKINS_RETRY_ALLOWED_JOBS")
@@ -213,6 +213,11 @@ def create_manual_fallback(exc: Exception) -> dict:
             "Review the Jenkins console output manually. Do not retry until the "
             "first actionable error and its cause are understood."
         ),
+        "fix_plan": [
+            "Find the first actionable error or exception in the Jenkins console output.",
+            "Identify whether the cause is application code, configuration, dependency resolution, or agent infrastructure.",
+            "Correct or verify the underlying cause before starting another build.",
+        ],
         "confidence": 0.0,
         "retry_safe": False,
         "analysis_error": type(exc).__name__,
