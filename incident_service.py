@@ -239,7 +239,7 @@ def notify_slack(incident: dict) -> bool:
                     "type": "mrkdwn",
                     "text": "*Proposed fix plan*\n"
                     + ("\n".join(
-                        f"{index + 1}. {item[:700]}"
+                        f"{index + 1}. {item[:450]}"
                         for index, item in enumerate(incident.get("fix_plan", [])[:5])
                     ) or "No safe, specific fix steps could be determined from the available evidence."),
                 },
@@ -627,6 +627,14 @@ def update_retry_status(incident_id: str, update: RetryVerificationUpdate) -> di
             raise HTTPException(
                 status_code=409,
                 detail=f"Cannot change retry status from {current} to {update.status}.",
+            )
+        if (
+            row["retry_build_number"] is not None
+            and update.retry_build_number != row["retry_build_number"]
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="The retry build number is immutable once Jenkins assigns it.",
             )
         if update.status in {"RETRY_RUNNING", "RETRY_SUCCEEDED"}:
             if update.retry_build_number is None:
