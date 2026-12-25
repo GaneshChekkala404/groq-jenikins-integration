@@ -30,6 +30,7 @@ logging.basicConfig(
 DB_PATH = Path(os.getenv("INCIDENT_DB_PATH", str(BASE_DIR / "ai_incidents.db")))
 INCIDENT_TTL_HOURS = max(1, int(os.getenv("INCIDENT_TTL_HOURS", "24")))
 JENKINS_RETRY_ALLOWED_JOBS = csv_env("JENKINS_RETRY_ALLOWED_JOBS")
+SLACK_ALLOWED_USER_IDS = csv_env("SLACK_ALLOWED_USER_IDS")
 HTTP_TIMEOUT = float(os.getenv("JENKINS_HTTP_TIMEOUT", "20"))
 SLACK_CHANNEL_ID = os.getenv("SLACK_CHANNEL_ID", "C0CV0F3NNMV")
 
@@ -352,6 +353,26 @@ def create_incident(payload: IncidentCreate) -> dict:
     expires_at = datetime.fromtimestamp(expires, timezone.utc).isoformat()
     incident_id = str(uuid.uuid4())
     analysis = payload.analysis
+    proposed_action = payload.proposed_action
+    action_reason = payload.action_reason
+
+    # Defense in depth: never trust the monitor's proposed action blindly.
+    # Recompute the retry eligibility from the persisted evidence.
+    retry_is_safe = (
+        payload.build_result in {"FAILURE", "UNSTABLE"}
+        and payload.job_name in JENKINS_RETRY_ALLOWED_JOBS
+        and not payload.job_is_parameterized
+        and analysis.failure_category.upper() == "INFRASTRUCTURE"
+        and analysis.confidence >= 0.85
+        and analysis.retry_safe is True
+        and bool(analysis.evidence)
+    )
+    if proposed_action == "RETRY_BUILD" and not retry_is_safe:
+        proposed_action = "MANUAL_REVIEW"
+        action_reason = (
+            "The incident service downgraded the retry proposal because one or more "
+            "independent safety checks did not pass."
+        )
 
     record = {
         "incident_id": incident_id,
@@ -365,8 +386,8 @@ def create_incident(payload: IncidentCreate) -> dict:
         "recommendation": analysis.recommended_action,
         "confidence": analysis.confidence,
         "retry_safe": int(analysis.retry_safe),
-        "proposed_action": payload.proposed_action,
-        "action_reason": payload.action_reason,
+        "proposed_action": proposed_action,
+        "action_reason": action_reason,
         "job_is_parameterized": int(payload.job_is_parameterized),
         "log_sha256": payload.log_sha256,
         "status": "PENDING",
@@ -432,7 +453,11 @@ def get_incident(incident_id: str) -> dict:
 
 
 @app.post("/incidents/{incident_id}/approve")
-def approve_incident(incident_id: str, decision: DecisionRequest | None = None) -> dict:
+def approve_incident(incident_id: str, decision: DecisionRequest) -> dict:
+    actor = (decision.slack_user_id or "").strip()
+    if not actor or actor not in SLACK_ALLOWED_USER_IDS:
+        raise HTTPException(status_code=403, detail="Slack user is not authorized to approve remediation.")
+
     now = utc_now().isoformat()
     with db_session() as connection:
         row = get_incident_or_404(connection, incident_id)
@@ -450,6 +475,18 @@ def approve_incident(incident_id: str, decision: DecisionRequest | None = None) 
                 status_code=409,
                 detail="This incident has no automated remediation to approve.",
             )
+        if row["job_name"] not in JENKINS_RETRY_ALLOWED_JOBS:
+            raise HTTPException(status_code=409, detail="The Jenkins job is not retry-allowlisted.")
+        if row["failure_category"] != "INFRASTRUCTURE":
+            raise HTTPException(status_code=409, detail="Only infrastructure failures may be retried.")
+        if row["confidence"] < 0.85 or not row["retry_safe"]:
+            raise HTTPException(status_code=409, detail="The retry safety threshold is no longer satisfied.")
+        try:
+            evidence = json.loads(row["evidence_json"])
+        except (TypeError, ValueError):
+            evidence = []
+        if not isinstance(evidence, list) or not evidence:
+            raise HTTPException(status_code=409, detail="Retry evidence is missing.")
         if row["job_is_parameterized"]:
             raise HTTPException(
                 status_code=409,
@@ -465,7 +502,7 @@ def approve_incident(incident_id: str, decision: DecisionRequest | None = None) 
             WHERE incident_id=? AND status='PENDING' AND retry_count=0
             """,
             (
-                decision.slack_user_id if decision else None,
+                actor,
                 now,
                 incident_id,
             ),
@@ -505,7 +542,11 @@ def approve_incident(incident_id: str, decision: DecisionRequest | None = None) 
 
 
 @app.post("/incidents/{incident_id}/reject")
-def reject_incident(incident_id: str, decision: DecisionRequest | None = None) -> dict:
+def reject_incident(incident_id: str, decision: DecisionRequest) -> dict:
+    actor = (decision.slack_user_id or "").strip()
+    if not actor or actor not in SLACK_ALLOWED_USER_IDS:
+        raise HTTPException(status_code=403, detail="Slack user is not authorized to reject remediation.")
+
     now = utc_now().isoformat()
     with db_session() as connection:
         row = get_incident_or_404(connection, incident_id)
@@ -517,7 +558,7 @@ def reject_incident(incident_id: str, decision: DecisionRequest | None = None) -
             SET status='REJECTED', approved_by=?, updated_at=?
             WHERE incident_id=? AND status='PENDING'
             """,
-            (decision.slack_user_id if decision else None, now, incident_id),
+            (actor, now, incident_id),
         )
         if cursor.rowcount != 1:
             raise HTTPException(status_code=409, detail="Incident was already actioned.")
