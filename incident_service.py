@@ -70,6 +70,14 @@ class DecisionRequest(BaseModel):
     slack_user_id: str | None = Field(default=None, max_length=64)
 
 
+class RetryVerificationUpdate(BaseModel):
+    status: Literal["RETRY_RUNNING", "RETRY_SUCCEEDED", "RETRY_FAILED"]
+    retry_build_number: int | None = Field(default=None, gt=0)
+    retry_build_url: str = Field(default="", max_length=2000)
+    retry_result: str = Field(default="", max_length=32)
+    execution_error: str = Field(default="", max_length=1000)
+
+
 def connect_db() -> sqlite3.Connection:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(DB_PATH, timeout=15)
@@ -118,6 +126,9 @@ def initialize_db() -> None:
                 retry_count INTEGER NOT NULL DEFAULT 0,
                 approved_by TEXT,
                 queue_url TEXT,
+                retry_build_number INTEGER,
+                retry_build_url TEXT,
+                retry_result TEXT,
                 execution_error TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
@@ -135,6 +146,13 @@ def initialize_db() -> None:
             connection.execute(
                 "ALTER TABLE incidents ADD COLUMN fix_plan_json TEXT NOT NULL DEFAULT '[]'"
             )
+        for column, definition in {
+            "retry_build_number": "INTEGER",
+            "retry_build_url": "TEXT",
+            "retry_result": "TEXT",
+        }.items():
+            if column not in columns:
+                connection.execute(f"ALTER TABLE incidents ADD COLUMN {column} {definition}")
 
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status)"
@@ -590,5 +608,50 @@ def reject_incident(incident_id: str, decision: DecisionRequest) -> dict:
         )
         if cursor.rowcount != 1:
             raise HTTPException(status_code=409, detail="Incident was already actioned.")
+        updated = get_incident_or_404(connection, incident_id)
+    return serialize_incident(updated)
+
+
+@app.post("/incidents/{incident_id}/retry-status")
+def update_retry_status(incident_id: str, update: RetryVerificationUpdate) -> dict:
+    """Record monitor-verified progress of the one approved Jenkins retry."""
+    now = utc_now().isoformat()
+    with db_session() as connection:
+        row = get_incident_or_404(connection, incident_id)
+        current = row["status"]
+        allowed_transitions = {
+            "RETRY_QUEUED": {"RETRY_RUNNING", "RETRY_SUCCEEDED", "RETRY_FAILED"},
+            "RETRY_RUNNING": {"RETRY_RUNNING", "RETRY_SUCCEEDED", "RETRY_FAILED"},
+        }
+        if update.status not in allowed_transitions.get(current, set()):
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cannot change retry status from {current} to {update.status}.",
+            )
+        if update.status in {"RETRY_RUNNING", "RETRY_SUCCEEDED", "RETRY_FAILED"}:
+            if update.retry_build_number is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="A retry build number is required once Jenkins assigns an executable.",
+                )
+
+        connection.execute(
+            """
+            UPDATE incidents
+            SET status=?, retry_build_number=?, retry_build_url=?, retry_result=?,
+                execution_error=?, updated_at=?
+            WHERE incident_id=? AND status=?
+            """,
+            (
+                update.status,
+                update.retry_build_number,
+                update.retry_build_url,
+                update.retry_result,
+                update.execution_error,
+                now,
+                incident_id,
+                current,
+            ),
+        )
         updated = get_incident_or_404(connection, incident_id)
     return serialize_incident(updated)
