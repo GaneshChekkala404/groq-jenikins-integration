@@ -359,11 +359,6 @@ def queue_item_api_url(queue_url: str) -> str:
     return f"{JENKINS_URL}/queue/item/{match.group(1)}/api/json"
 
 
-def retry_build_api_url(job_name: str, build_number: int) -> str:
-    job_path = jenkins_job_path(job_name)
-    return f"{JENKINS_URL}/{job_path}/{build_number}/api/json"
-
-
 def inspect_retry_build(incident: dict, build_number: int, build_url: str = "") -> None:
     response = jenkins_get(
         f"{jenkins_job_path(incident['job_name'])}/{build_number}/api/json",
