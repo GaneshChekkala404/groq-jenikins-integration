@@ -173,7 +173,7 @@ try:
     base_url, user, token = jenkins_credentials()
     jobs = sorted(csv_env(
         "JENKINS_MONITOR_JOBS",
-        os.getenv("JENKINS_JOB_NAME", "groq-jenkins-integration"),
+        "groq-jenkins-integration,ai-failure-analysis-remediation",
     ))
     if not jobs:
         raise RuntimeError("JENKINS_MONITOR_JOBS resolves to an empty list.")
@@ -350,10 +350,14 @@ for entry in os.listdir("/proc"):
         raw = open(f"/proc/{pid}/cmdline", "rb").read()
         args = [part.decode(errors="replace") for part in raw.split(bytes([0])) if part]
         command = " ".join(args)
-        if (
-            target_dir in command
-            and ("monitor.py" in command or "incident_service:app" in command or "incident_service.py" in command)
-        ):
+        cwd = os.path.realpath(os.readlink(f"/proc/{pid}/cwd"))
+        is_project_process = cwd == target_dir or target_dir in command
+        is_monitor = any(arg == "monitor.py" or arg.endswith("/monitor.py") for arg in args)
+        is_api = any(
+            arg == "incident_service:app" or arg.endswith("/incident_service.py")
+            for arg in args
+        )
+        if is_project_process and (is_monitor or is_api):
             matches.append(pid)
     except (OSError, ProcessLookupError):
         continue
