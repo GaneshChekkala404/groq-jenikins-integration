@@ -48,6 +48,10 @@ class IncidentServiceTests(unittest.TestCase):
         values.update(overrides)
         return incident_service.IncidentCreate(**values)
 
+    def test_slack_safe_text_escapes_untrusted_markup(self):
+        result = incident_service.slack_safe_text("<!channel> & <script>", 100)
+        self.assertEqual(result, "&lt;!channel&gt; &amp; &lt;script&gt;")
+
     def test_incident_is_persisted_once_per_job_and_build(self):
         payload = self.make_payload()
         with patch.object(incident_service, "notify_slack", return_value=True):
