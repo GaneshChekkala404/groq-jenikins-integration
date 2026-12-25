@@ -225,6 +225,18 @@ def handle_decision(ack, body, client, decision: str) -> None:
     user_id = body.get("user", {}).get("id", "")
     channel_id = body.get("channel", {}).get("id", "")
     message_ts = body.get("message", {}).get("ts", "")
+    actions = body.get("actions") or []
+    incident_id = actions[0].get("value", "") if actions else ""
+    LOG.info(
+        "Received incident decision action: decision=%s user_id=%s channel_id=%s "
+        "incident_id=%s action_count=%d",
+        decision, user_id or "<missing>", channel_id or "<missing>",
+        incident_id or "<missing>", len(actions),
+    )
+
+    if not incident_id:
+        LOG.error("Incident decision action payload did not contain an incident ID")
+        return
 
     if user_id not in ALLOWED_USER_IDS:
         LOG.warning("Blocked incident decision from Slack user %s", user_id)
@@ -236,14 +248,22 @@ def handle_decision(ack, body, client, decision: str) -> None:
             )
         return
 
-    incident_id = body["actions"][0]["value"]
     endpoint = "approve" if decision == "APPROVED" else "reject"
+    LOG.info(
+        "Authorized incident decision; sending request to incident service: "
+        "incident_id=%s endpoint=%s",
+        incident_id, endpoint,
+    )
 
     try:
         response = httpx.post(
             f"{INCIDENT_API}/incidents/{incident_id}/{endpoint}",
             json={"slack_user_id": user_id},
             timeout=20,
+        )
+        LOG.info(
+            "Incident service decision response: incident_id=%s http_status=%d",
+            incident_id, response.status_code,
         )
         if response.status_code == 200:
             result = response.json()
