@@ -66,6 +66,7 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(result["failure_category"], "UNKNOWN")
         self.assertFalse(result["retry_safe"])
         self.assertEqual(result["confidence"], 0.0)
+        self.assertEqual(len(result["fix_plan"]), 3)
 
 
 if __name__ == "__main__":
