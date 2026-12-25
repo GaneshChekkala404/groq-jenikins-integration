@@ -79,7 +79,7 @@ The feature branch adds three cooperating processes/modules:
 6. The incident API stores the analysis and posts it to the configured Slack channel.
 7. Only an allowlisted Slack user can approve or reject a proposed retry.
 8. On approval, the incident API atomically claims the pending incident, rechecks the original build and Jenkins job, and queues one retry. Duplicate approval is rejected.
-9. The monitor follows the Jenkins queue item, discovers the assigned retry build, and records `RETRY_RUNNING`, `RETRY_SUCCEEDED`, or `RETRY_FAILED` in the incident audit record. Because Jenkins queue-item URLs are temporary, a 404 triggers a fallback lookup of recent job builds by the persistent `queueId` field; an uncorrelated expired queue item is marked unverified rather than retried. A queue acknowledgement alone is not considered remediation success. Builds already used as an approved retry are linked to their source incident and are not offered another automated retry.
+9. The monitor follows the Jenkins queue item, discovers the assigned retry build, and records `RETRY_RUNNING`, `RETRY_SUCCEEDED`, `RETRY_FAILED`, or `RETRY_UNVERIFIED` in the incident audit record. Because Jenkins queue-item URLs are temporary, a 404 triggers a fallback lookup of recent job builds by the persistent `queueId` field; an uncorrelated expired queue item is marked `RETRY_UNVERIFIED` rather than falsely reported as a build failure or retried. A queue acknowledgement alone is not considered remediation success. Builds already used as an approved retry are linked to their source incident and are not offered another automated retry.
 
 ### Retry safety policy
 
