@@ -161,6 +161,45 @@ def get_build_history(job_path: str, job_name: str, *, page_size: int = 100) -> 
     )
 
 
+def baseline_historical_builds(job_name: str, builds: list[dict]) -> None:
+    """Mark old completed history as baseline on first startup to avoid alert floods.
+
+    The newest completed build is deliberately left unprocessed so it can be
+    analyzed immediately. Builds still running are also left unprocessed and
+    will be handled once Jenkins reports a final result.
+    """
+    if has_processed_builds(job_name) or not builds:
+        return
+
+    completed_numbers = [
+        int(item["number"])
+        for item in builds
+        if item.get("number") is not None
+        and not item.get("building")
+        and item.get("result")
+    ]
+    if not completed_numbers:
+        return
+
+    newest_completed = max(completed_numbers)
+    baselined = 0
+    for item in builds:
+        if item.get("number") is None or item.get("building") or not item.get("result"):
+            continue
+        number = int(item["number"])
+        if number < newest_completed:
+            mark_build_processed(job_name, number, None)
+            baselined += 1
+
+    if baselined:
+        LOG.info(
+            "Initial scan for %s: baselined %d older completed build(s); "
+            "the newest completed build remains eligible for analysis.",
+            job_name,
+            baselined,
+        )
+
+
 def create_manual_fallback(exc: Exception) -> dict:
     """Keep an incident visible even when Groq is temporarily unavailable."""
     return {
@@ -265,6 +304,7 @@ def poll_once() -> None:
         try:
             job_path = jenkins_job_path(job_name)
             builds = get_build_history(job_path, job_name)
+            baseline_historical_builds(job_name, builds)
             for build in builds:
                 if not process_build(job_name, build):
                     break
