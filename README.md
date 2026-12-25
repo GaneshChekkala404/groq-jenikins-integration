@@ -79,6 +79,7 @@ The feature branch adds three cooperating processes/modules:
 6. The incident API stores the analysis and posts it to the configured Slack channel.
 7. Only an allowlisted Slack user can approve or reject a proposed retry.
 8. On approval, the incident API atomically claims the pending incident, rechecks the original build and Jenkins job, and queues one retry. Duplicate approval is rejected.
+9. The monitor follows the Jenkins queue item, discovers the assigned retry build, and records `RETRY_RUNNING`, `RETRY_SUCCEEDED`, or `RETRY_FAILED` in the incident audit record. A queue acknowledgement alone is not considered remediation success.
 
 ### Retry safety policy
 
@@ -92,7 +93,7 @@ A retry is proposed only when every condition is true:
 - Groq sets `retry_safe=true` and provides at least one evidence item.
 - A user in `SLACK_ALLOWED_USER_IDS` explicitly approves the Slack action.
 
-The incident service independently checks the allowlist, parameterization, original build result, and one-retry state immediately before making the Jenkins API request. `ABORTED` builds are never retried. No model-generated shell command is executed.
+The incident service independently checks the allowlist, failure category, confidence threshold, evidence, parameterization, original build result, and one-retry state before making the Jenkins API request. The monitor then verifies the queued retry's actual result. `ABORTED` builds are never retried. No model-generated shell command is executed.
 
 The current Jenkins integration and feature-validation jobs are parameterized by the deployment/diagnostic booleans in the Jenkinsfile. They therefore receive `MANUAL_REVIEW`, not an automatic retry. This is intentional. Add a separate non-parameterized job to the retry allowlist only after validating its behavior.
 
@@ -117,7 +118,7 @@ After the feature pipeline has passed validation and tests:
 3. Set `DEPLOY_AI_SERVICES=true`; leave `DEPLOY_SLACK_BOT=false`.
 4. The pipeline installs `settings.py`, `ai_analyzer.py`, `retry_policy.py`, `monitor.py`, and `incident_service.py` under `/mnt/homedroid/jenkins-ai`.
 5. It starts the incident API on `127.0.0.1:8090`, verifies its service identity through `/health`, then starts the monitor.
-6. Review `incident_service.log` and `monitor.log` through the Jenkins diagnostic stage or the host's normal log access.
+6. Review `incident_service.log` and `monitor.log` through the Jenkins diagnostic stage or the host's normal log access. The monitor records retry build numbers/URLs and the final Jenkins result (`SUCCESS` or a failure result) in the incident record.
 
 The API binds to loopback and must not be exposed publicly. The incident database and monitor state database are separate from the older prototype databases to avoid overwriting them.
 
