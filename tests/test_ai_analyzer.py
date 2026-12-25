@@ -83,6 +83,7 @@ class AIAnalyzerTests(unittest.TestCase):
         self.assertEqual(request["json"]["model"], ai_analyzer.GROQ_MODEL)
         self.assertEqual(result["failure_category"], "INFRASTRUCTURE")
         self.assertTrue(result["retry_safe"])
+        self.assertEqual(len(result["fix_plan"]), 2)
         self.assertAlmostEqual(result["confidence"], 0.91)
 
 
