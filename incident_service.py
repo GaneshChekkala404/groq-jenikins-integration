@@ -36,7 +36,7 @@ SLACK_CHANNEL_ID = os.getenv("SLACK_CHANNEL_ID", "C0CV0F3NNMV")
 
 app = FastAPI(
     title="Jenkins AI Incident Service",
-    version="2.0.0",
+    version="2.1.0",
     description=(
         "Stores AI-generated build analysis and executes only a fixed, human-approved "
         "Jenkins retry action. Model output is never treated as executable code."
@@ -181,6 +181,13 @@ def get_incident_or_404(connection: sqlite3.Connection, incident_id: str) -> sql
     return row
 
 
+def slack_safe_text(value: object, limit: int) -> str:
+    """Escape untrusted AI/log text before rendering it as Slack mrkdwn."""
+    text = str(value)
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return text[:limit]
+
+
 def notify_slack(incident: dict) -> bool:
     """Post the incident through the Slack Web API; API storage is not rolled back."""
     token = os.getenv("SLACK_BOT_TOKEN", "").strip()
@@ -191,12 +198,23 @@ def notify_slack(incident: dict) -> bool:
     try:
         from slack_sdk import WebClient
 
+        safe_job_name = slack_safe_text(incident["job_name"], 200)
+        safe_root_cause = slack_safe_text(incident["root_cause"], 2000)
+        safe_evidence = "\n".join(
+            f"• {slack_safe_text(item, 350)}" for item in incident["evidence"][:5]
+        )[:2400]
+        safe_recommendation = slack_safe_text(incident["recommendation"], 1500)
+        safe_fix_plan = "\n".join(
+            f"{index + 1}. {slack_safe_text(item, 350)}"
+            for index, item in enumerate(incident.get("fix_plan", [])[:5])
+        )[:2400]
+
         blocks = [
             {
                 "type": "header",
                 "text": {
                     "type": "plain_text",
-                    "text": f"Jenkins incident: {incident['job_name']}",
+                    "text": f"Jenkins incident: {safe_job_name}",
                 },
             },
             {
@@ -204,6 +222,7 @@ def notify_slack(incident: dict) -> bool:
                 "fields": [
                     {"type": "mrkdwn", "text": f"*Build*\n#{incident['build_number']}"},
                     {"type": "mrkdwn", "text": f"*Result*\n{incident['build_result']}"},
+                    {"type": "mrkdwn", "text": f"*Failure category*\n{slack_safe_text(incident['failure_category'], 64)}"},
                     {"type": "mrkdwn", "text": f"*Confidence*\n{incident['confidence']:.0%}"},
                     {"type": "mrkdwn", "text": f"*Proposed action*\n{incident['proposed_action']}"},
                 ],
@@ -212,39 +231,32 @@ def notify_slack(incident: dict) -> bool:
                 "type": "section",
                 "text": {
                     "type": "mrkdwn",
-                    "text": f"*AI root-cause analysis*\n{incident['root_cause'][:2500]}",
+                    "text": f"*AI root-cause analysis*\n{safe_root_cause}",
                 },
             },
             {
                 "type": "section",
                 "text": {
                     "type": "mrkdwn",
-                    "text": f"*Evidence*\n"
-                    + "\n".join(f"• {item}" for item in incident["evidence"][:5]),
+                    "text": "*Evidence*\n" + safe_evidence,
                 },
             },
             {
                 "type": "section",
                 "text": {
                     "type": "mrkdwn",
-                    "text": f"*Recommendation*\n{incident['recommendation'][:1500]}",
+                    "text": f"*Recommendation*\n{safe_recommendation}",
                 },
             },
-        ]
-
-        blocks.append(
             {
                 "type": "section",
                 "text": {
                     "type": "mrkdwn",
                     "text": "*Proposed fix plan*\n"
-                    + ("\n".join(
-                        f"{index + 1}. {item[:450]}"
-                        for index, item in enumerate(incident.get("fix_plan", [])[:5])
-                    ) or "No safe, specific fix steps could be determined from the available evidence."),
+                    + (safe_fix_plan or "No safe, specific fix steps could be determined from the available evidence."),
                 },
-            }
-        )
+            },
+        ]
 
         if incident["proposed_action"] == "RETRY_BUILD":
             blocks.append(
@@ -290,13 +302,11 @@ def notify_slack(incident: dict) -> bool:
                 }
             )
 
-        from slack_sdk.errors import SlackApiError
-
         client = WebClient(token=token, timeout=10)
         client.chat_postMessage(
             channel=SLACK_CHANNEL_ID,
             text=(
-                f"Jenkins incident {incident['job_name']} #{incident['build_number']}: "
+                f"Jenkins incident {safe_job_name} #{incident['build_number']}: "
                 f"{incident['proposed_action']}"
             ),
             blocks=blocks,
@@ -379,7 +389,7 @@ def startup() -> None:
 def health() -> dict:
     with db_session() as connection:
         connection.execute("SELECT 1")
-    return {"status": "ok", "service": "jenkins-ai-incident-service", "version": "2.0.0"}
+    return {"status": "ok", "service": "jenkins-ai-incident-service", "version": "2.1.0"}
 
 
 @app.get("/")
