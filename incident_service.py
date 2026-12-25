@@ -71,7 +71,7 @@ class DecisionRequest(BaseModel):
 
 
 class RetryVerificationUpdate(BaseModel):
-    status: Literal["RETRY_RUNNING", "RETRY_SUCCEEDED", "RETRY_FAILED"]
+    status: Literal["RETRY_RUNNING", "RETRY_SUCCEEDED", "RETRY_FAILED", "RETRY_UNVERIFIED"]
     retry_build_number: int | None = Field(default=None, gt=0)
     retry_build_url: str = Field(default="", max_length=2000)
     retry_result: str = Field(default="", max_length=32)
@@ -651,8 +651,8 @@ def update_retry_status(incident_id: str, update: RetryVerificationUpdate) -> di
         row = get_incident_or_404(connection, incident_id)
         current = row["status"]
         allowed_transitions = {
-            "RETRY_QUEUED": {"RETRY_RUNNING", "RETRY_SUCCEEDED", "RETRY_FAILED"},
-            "RETRY_RUNNING": {"RETRY_RUNNING", "RETRY_SUCCEEDED", "RETRY_FAILED"},
+            "RETRY_QUEUED": {"RETRY_RUNNING", "RETRY_SUCCEEDED", "RETRY_FAILED", "RETRY_UNVERIFIED"},
+            "RETRY_RUNNING": {"RETRY_RUNNING", "RETRY_SUCCEEDED", "RETRY_FAILED", "RETRY_UNVERIFIED"},
         }
         if update.status not in allowed_transitions.get(current, set()):
             raise HTTPException(
