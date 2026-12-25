@@ -474,6 +474,27 @@ def create_incident(payload: IncidentCreate) -> dict:
     return incident
 
 
+@app.get("/retry-builds")
+def get_retry_build_origin(job_name: str, build_number: int) -> dict:
+    """Identify builds already consumed as the one approved retry of an incident."""
+    if build_number <= 0:
+        raise HTTPException(status_code=422, detail="Build number must be positive.")
+    with db_session() as connection:
+        row = connection.execute(
+            """
+            SELECT incident_id
+            FROM incidents
+            WHERE job_name=? AND retry_build_number=?
+            LIMIT 1
+            """,
+            (job_name, build_number),
+        ).fetchone()
+    return {
+        "is_retry": row is not None,
+        "source_incident_id": row["incident_id"] if row else None,
+    }
+
+
 @app.get("/incidents")
 def list_incidents(limit: int = 50, status: str | None = None) -> list[dict]:
     limit = min(max(limit, 1), 200)
