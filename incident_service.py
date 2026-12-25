@@ -219,8 +219,8 @@ def notify_slack(incident: dict) -> bool:
                 "type": "section",
                 "text": {
                     "type": "mrkdwn",
-                    "text": "*Proposed fix plan*\\n"
-                    + ("\\n".join(
+                    "text": "*Proposed fix plan*\n"
+                    + ("\n".join(
                         f"{index + 1}. {item[:700]}"
                         for index, item in enumerate(incident.get("fix_plan", [])[:5])
                     ) or "No safe, specific fix steps could be determined from the available evidence."),
