@@ -3,6 +3,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault("JENKINS_URL", "http://jenkins.invalid")
 os.environ.setdefault("JENKINS_USER", "test-user")
