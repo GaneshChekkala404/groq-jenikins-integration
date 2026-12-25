@@ -38,6 +38,27 @@ pipeline {
             }
         }
 
+        stage('Repository metadata') {
+            steps {
+                sh '''
+                    set -eu
+                    REPOSITORY_URL="$(git config --get remote.origin.url || true)"
+                    COMMIT_SHA="$(git rev-parse HEAD)"
+                    CHECKED_OUT_BRANCH="${BRANCH_NAME:-}"
+                    if [ -z "$CHECKED_OUT_BRANCH" ]; then
+                        CHECKED_OUT_BRANCH="$(git for-each-ref --format='%(refname:short)' --points-at "$COMMIT_SHA" refs/remotes/origin | sed 's#^origin/##' | head -1)"
+                    fi
+                    if [ -z "$CHECKED_OUT_BRANCH" ]; then
+                        CHECKED_OUT_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+                    fi
+                    echo "Repository: ${REPOSITORY_URL:-unknown}"
+                    echo "Branch: ${CHECKED_OUT_BRANCH:-unknown}"
+                    echo "Commit: $COMMIT_SHA"
+                    echo "Workspace: $PWD"
+                '''
+            }
+        }
+
         stage('Validate runtime') {
             steps {
                 sh '''
