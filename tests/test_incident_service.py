@@ -185,6 +185,21 @@ class IncidentServiceTests(unittest.TestCase):
         self.assertEqual(raised.exception.status_code, 409)
         self.assertIn("immutable", raised.exception.detail)
 
+    def test_retry_outcome_can_be_recorded_as_unverified_without_build_number(self):
+        incident_id = self.make_retryable_incident()
+
+        result = incident_service.update_retry_status(
+            incident_id,
+            incident_service.RetryVerificationUpdate(
+                status="RETRY_UNVERIFIED",
+                retry_result="UNKNOWN_QUEUE_STATE",
+                execution_error="Queue item expired before correlation.",
+            ),
+        )
+
+        self.assertEqual(result["status"], "RETRY_UNVERIFIED")
+        self.assertIsNone(result["retry_build_number"])
+
     def test_retry_status_cannot_be_changed_from_pending(self):
         payload = self.make_payload()
         with patch.object(incident_service, "notify_slack", return_value=False):
