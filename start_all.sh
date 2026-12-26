@@ -5,6 +5,7 @@ set -eu
 umask 077
 
 PROJECT_DIR=${PROJECT_DIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}
+PROJECT_DIR=$(CDPATH= cd -- "$PROJECT_DIR" && pwd -P)
 PYTHON="${PYTHON:-$PROJECT_DIR/venv/bin/python}"
 RUNTIME_DIR="$PROJECT_DIR"
 SECRETS_DIR="$PROJECT_DIR/secrets"
@@ -14,7 +15,7 @@ SLACK_PID_FILE="$RUNTIME_DIR/slack_bot.pid"
 API_LOG="$RUNTIME_DIR/incident_service.log"
 MONITOR_LOG="$RUNTIME_DIR/monitor.log"
 SLACK_LOG="$RUNTIME_DIR/slack_bot.log"
-API_URL="${INCIDENT_API:-http://127.0.0.1:8090}"
+API_URL="http://127.0.0.1:8090"
 HEALTH_URL="$API_URL/health"
 
 info() { printf '%s\n' "[start_all] $*"; }
@@ -155,6 +156,10 @@ except Exception:
 PY
 then
   info "Incident API is already healthy at $API_URL."
+  if api_pid=$(get_running_pid "$API_PID_FILE" "incident_service:app"); then
+    printf '%s\\n' "$api_pid" > "$API_PID_FILE"
+    chmod 600 "$API_PID_FILE"
+  fi
 else
   # If the port is occupied by another application, fail rather than overwrite it.
   if "$PYTHON" - "$HEALTH_URL" <<'PY'
