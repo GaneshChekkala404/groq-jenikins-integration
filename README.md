@@ -83,6 +83,25 @@ python -m unittest discover -s tests -p 'test_*.py' -v
 
 The deployment Jenkinsfile currently targets the existing HomeDroid runtime at `/mnt/homedroid/jenkins-ai`; it is not a generic cloud deployment pipeline. Follow the operations guide and inspect the deployment assumptions before enabling deployment parameters.
 
+## Start all runtime services
+
+On the HomeDroid host, after the application files, virtual environment, dependencies, and protected `secrets/` files are in place, start the three application processes with:
+
+```bash
+chmod +x start_all.sh
+./start_all.sh
+```
+
+The script starts the FastAPI incident API on `127.0.0.1:8090`, then the Jenkins monitor, then the combined Slack Socket Mode bot. It validates required configuration and Python imports before starting anything, checks the API health endpoint, records PID files, and writes service logs beside the application files. Re-running it detects existing project processes and leaves them running rather than starting duplicates.
+
+Expected runtime files (never commit these):
+
+- `incident_service.pid`, `monitor.pid`, `slack_bot.pid`
+- `incident_service.log`, `monitor.log`, `slack_bot.log`
+- `secrets/jenkins.env`, `secrets/groq.env`, `secrets/slack.env`
+
+The script assumes the project root contains `venv/bin/python` and the three protected secret files. Set `PROJECT_DIR` or `PYTHON` only when your deployment uses a different location. It does not install packages, start Jenkins, restart other HomeDroid services, or prove that Slack has completed its Socket Mode connection; inspect `slack_bot.log` for that confirmation.
+
 ## Safety model and current scope
 
 - Retry is disabled unless an exact Jenkins job is listed in `JENKINS_RETRY_ALLOWED_JOBS`.
